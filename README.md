@@ -72,16 +72,22 @@ d:\veyon\
 └── docs\                 # 工程文档（SKILLS_AUDIT 等）
 ```
 
-## 部署形态（规划）
+## 部署形态
 
-目前尚未封装控制机与被监控端的安装程序，最终会产出两个 EXE：
+目前被监控端 Agent 安装器已可用，控制机安装包待测试完成后封装：
 
-| 安装包 | 安装对象 | 内容 |
+| 安装包 | 安装对象 | 状态 |
 | --- | --- | --- |
-| 工作台安装包 | 机房控制机 | 简流-Desktop Mon 本体 + Veyon 主控端依赖（`veyon-cli`、WebAPI 客户端能力）+ AuthKeys 私钥配置入口 |
-| 被监控端 Agent 安装包 | 局域网内每台 PC | Veyon 4.11.6 客户端、控制机公钥、WebAPI 启用、认证方式 KeyFile、服务注册、防火墙入站 11080 |
+| 被监控端 Agent 安装包 | 局域网内每台 PC | 已生成 `deploy/release/JL-D-Desktop-Mon-Agent-Setup-0.1.0.exe`（Veyon 客户端 + 公钥 + WebAPI + 服务 + 防火墙） |
+| 工作台安装包 | 机房控制机 | 待封装；当前以源码方式运行（`npm run tauri dev`） |
 
-**关键约束：被监控端不安装 Agent，控制台就无法监控该 PC**——没有 Veyon Server/WebAPI，既拿不到画面也拿不到在线状态。当前用 `deploy/veyon-client/install-client.bat` 完成同等配置，后续封装为第二个 EXE。
+重新生成 Agent 安装器：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\agent-installer\build.ps1
+```
+
+**关键约束：被监控端不安装 Agent，控制台就无法监控该 PC**——没有 Veyon Server/WebAPI，既拿不到画面也拿不到在线状态。安装步骤见 [deploy/agent-installer/README.md](deploy/agent-installer/README.md)。
 
 ## 更多文档
 

@@ -33,3 +33,6 @@ deploy/*.jpg
 # 工具生成的临时产物
 .screenshots/
 .trae-html-share-packages/
+
+# 安装包输出（体积大，本地生成）
+deploy/release/
