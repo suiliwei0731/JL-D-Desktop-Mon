@@ -87,7 +87,7 @@ d:\veyon\
 powershell -ExecutionPolicy Bypass -File deploy\agent-installer\build.ps1
 ```
 
-**关键约束：被监控端不安装 Agent，控制台就无法监控该 PC**——没有 Veyon Server/WebAPI，既拿不到画面也拿不到在线状态。安装步骤见 [deploy/agent-installer/README.md](deploy/agent-installer/README.md)。
+**关键约束：被监控端不安装 Agent，控制台就无法监控该 PC**——没有 Veyon Server/WebAPI，既拿不到画面也拿不到在线状态。Agent 安装完成后会在桌面生成 `JL-D-Device-<计算机名>.json`，拷到控制机后在「设备管理」→「导入设备」即可，无需手填 IP。安装步骤见 [deploy/agent-installer/README.md](deploy/agent-installer/README.md)。
 
 ## 更多文档
 

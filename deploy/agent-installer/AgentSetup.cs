@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -23,11 +24,21 @@ internal static class AgentSetup
         bool dryRun = HasArg(args, "--dry-run");
         bool force = HasArg(args, "--force");
         bool noPause = HasArg(args, "--no-pause");
+        bool jsonOnly = HasArg(args, "--json-only");
 
         string workDir = null;
         try
         {
             Banner();
+
+            if (jsonOnly)
+            {
+                string onlyPath = WriteDeviceJson();
+                Log("设备信息文件：" + onlyPath);
+                Log("请把该文件拷贝到控制机，在「设备管理」中点击「导入设备」。");
+                return Finish(0, noPause);
+            }
+
             workDir = Path.Combine(Path.GetTempPath(), "JLDAgent_" + Guid.NewGuid().ToString("N").Substring(0, 8));
             Directory.CreateDirectory(workDir);
 
@@ -81,8 +92,12 @@ internal static class AgentSetup
             Log("      完成");
 
             PrintIps();
+            string jsonPath = WriteDeviceJson();
             Log("");
-            Log("安装完成。请在控制机「简流-Desktop Mon」中添加设备，填入上面的 IP。");
+            Log("设备信息文件：" + jsonPath);
+            Log("请把该文件拷贝到控制机，在「设备管理」中点击「导入设备」，无需手动填写 IP。");
+            Log("");
+            Log("安装完成。");
             return Finish(0, noPause);
         }
         catch (Exception ex)
@@ -114,6 +129,7 @@ internal static class AgentSetup
         Log("  5. veyon-cli authkeys import teacher/public \"" + publicKey + "\"");
         Log("  6. veyon-cli service register / stop / start");
         Log("  7. netsh advfirewall 放行 TCP " + WebApiPort);
+        Log("  8. 在桌面生成设备信息 JSON（JL-D-Device-" + Environment.MachineName + ".json）");
     }
 
     private static void PrintIps()
@@ -133,6 +149,109 @@ internal static class AgentSetup
                 Log("    " + ip);
             }
         }
+    }
+
+    /// <summary>在桌面生成设备信息 JSON，供控制台「导入设备」直接使用。</summary>
+    private static string WriteDeviceJson()
+    {
+        List<string> all;
+        string ip = PickPrimaryIPv4(out all);
+        if (ip == null) ip = "0.0.0.0";
+        string host = Environment.MachineName;
+
+        StringBuilder sb = new StringBuilder();
+        sb.Append("{\r\n");
+        sb.Append("  \"type\": \"jl-d-device\",\r\n");
+        sb.Append("  \"version\": 1,\r\n");
+        sb.Append("  \"device_name\": \"").Append(JsonEscape(host)).Append("\",\r\n");
+        sb.Append("  \"hostname\": \"").Append(JsonEscape(host)).Append("\",\r\n");
+        sb.Append("  \"ip_address\": \"").Append(JsonEscape(ip)).Append("\",\r\n");
+        sb.Append("  \"group_name\": \"\",\r\n");
+        sb.Append("  \"remark\": \"由 Agent 安装器生成\",\r\n");
+        sb.Append("  \"webapi_port\": ").Append(WebApiPort).Append(",\r\n");
+        sb.Append("  \"all_ipv4\": [");
+        for (int i = 0; i < all.Count; i++)
+        {
+            if (i > 0) sb.Append(", ");
+            sb.Append("\"").Append(JsonEscape(all[i])).Append("\"");
+        }
+        sb.Append("],\r\n");
+        sb.Append("  \"generated_at\": \"").Append(DateTime.Now.ToString("yyyy-MM-ddTHH:mm:sszzz")).Append("\"\r\n");
+        sb.Append("}\r\n");
+
+        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (string.IsNullOrEmpty(desktop) || !Directory.Exists(desktop))
+            desktop = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string path = Path.Combine(desktop, "JL-D-Device-" + SanitizeFileName(host) + ".json");
+        File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+        return path;
+    }
+
+    /// <summary>优先选择有网关、私网网段的 IPv4。</summary>
+    private static string PickPrimaryIPv4(out List<string> all)
+    {
+        all = new List<string>();
+        string best = null;
+        int bestScore = -100;
+        foreach (NetworkInterface nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up) continue;
+            if (nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+
+            IPInterfaceProperties props = nic.GetIPProperties();
+            bool hasGateway = false;
+            foreach (GatewayIPAddressInformation g in props.GatewayAddresses)
+            {
+                if (g.Address != null && !g.Address.Equals(IPAddress.Any)) hasGateway = true;
+            }
+
+            foreach (UnicastIPAddressInformation info in props.UnicastAddresses)
+            {
+                if (info.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                string ip = info.Address.ToString();
+                if (ip.StartsWith("169.254.") || ip.StartsWith("127.")) continue;
+                all.Add(ip);
+
+                int score = hasGateway ? 4 : 0;
+                if (ip.StartsWith("192.168.") || ip.StartsWith("10.")) score += 3;
+                else if (ip.StartsWith("172.")) score += 2;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = ip;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static string JsonEscape(string value)
+    {
+        StringBuilder sb = new StringBuilder();
+        foreach (char c in value)
+        {
+            switch (c)
+            {
+                case '\\': sb.Append("\\\\"); break;
+                case '"': sb.Append("\\\""); break;
+                case '\r': sb.Append("\\r"); break;
+                case '\n': sb.Append("\\n"); break;
+                case '\t': sb.Append("\\t"); break;
+                default: sb.Append(c); break;
+            }
+        }
+        return sb.ToString();
+    }
+
+    private static string SanitizeFileName(string value)
+    {
+        StringBuilder sb = new StringBuilder();
+        foreach (char c in value)
+        {
+            if (char.IsLetterOrDigit(c) || c == '-' || c == '_') sb.Append(c);
+            else sb.Append('_');
+        }
+        return sb.ToString();
     }
 
     private static string Extract(string resourceName, string targetPath)

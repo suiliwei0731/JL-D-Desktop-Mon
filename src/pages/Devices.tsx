@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { MonitorPlay, Pencil, Plus, Trash2 } from "lucide-react";
+import { useRef, useState } from "react";
+import { MonitorPlay, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { DeviceFormDialog } from "@/components/device/DeviceFormDialog";
 import { StatusBadge } from "@/components/device/StatusBadge";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatDateTime } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import type { Device, DeviceInput } from "@/types";
+
+interface DeviceJson {
+  type?: string;
+  device_name?: string;
+  hostname?: string;
+  ip_address?: string;
+  group_name?: string;
+  remark?: string;
+}
 
 function match(d: Device, search: string, groupId: number | null): boolean {
   if (groupId !== null && d.group_id !== groupId) return false;
@@ -28,6 +37,9 @@ export function Devices() {
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Device | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importMsg, setImportMsg] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   const filtered = devices.filter((d) => match(d, search, filterGroupId));
   const groupName = (id: number | null) => groups.find((g) => g.group_id === id)?.name ?? "未分组";
@@ -37,22 +49,100 @@ export function Devices() {
     else await addDevice(input);
   };
 
+  /** 导入 Agent 安装器生成的设备 JSON；按 IP/主机名去重 */
+  const handleImportFile = async (file: File) => {
+    setImporting(true);
+    setImportMsg(null);
+    try {
+      const parsed = JSON.parse(await file.text());
+      const items: DeviceJson[] = Array.isArray(parsed) ? parsed : [parsed];
+      const seen = new Set<string>();
+      devices.forEach((d) => {
+        seen.add(d.ip_address.trim());
+        if (d.hostname) seen.add(d.hostname.trim().toLowerCase());
+      });
+
+      const added: string[] = [];
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const ip = (item.ip_address ?? "").trim();
+        const hostname = (item.hostname ?? "").trim();
+        const name = (item.device_name || hostname || ip).trim();
+        if (!ip || !name) continue;
+        if (seen.has(ip) || (hostname && seen.has(hostname.toLowerCase()))) continue;
+
+        const groupNameFromFile = (item.group_name ?? "").trim();
+        const group = groupNameFromFile ? groups.find((g) => g.name === groupNameFromFile) : undefined;
+        await addDevice({
+          device_name: name,
+          hostname,
+          ip_address: ip,
+          group_id: group ? group.group_id : null,
+          remark: (item.remark ?? "").trim(),
+        });
+        seen.add(ip);
+        if (hostname) seen.add(hostname.toLowerCase());
+        added.push(name);
+      }
+
+      if (items.length === 0) {
+        setImportMsg("文件中没有设备信息。");
+      } else if (added.length === 0) {
+        setImportMsg("没有新增设备：IP 或主机名已存在，或文件缺少 ip_address。");
+      } else {
+        setImportMsg(`导入完成：新增 ${added.length} 台（${added.join("、")}）。`);
+      }
+    } catch {
+      setImportMsg("导入失败：文件不是有效的设备信息 JSON。");
+    } finally {
+      setImporting(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-sm font-medium text-text-secondary">
           设备列表 · 共 {filtered.length} 台
         </h2>
-        <Button
-          size="sm"
-          onClick={() => {
-            setEditing(null);
-            setOpen(true);
-          }}
-        >
-          <Plus className="h-4 w-4" /> 添加设备
-        </Button>
+        <div className="flex items-center gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) void handleImportFile(file);
+            }}
+          />
+          <Button
+            size="sm"
+            variant="secondary"
+            disabled={importing}
+            onClick={() => fileRef.current?.click()}
+            title="导入 Agent 安装器生成的设备 JSON"
+          >
+            <Upload className="h-4 w-4" /> {importing ? "导入中..." : "导入设备"}
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => {
+              setEditing(null);
+              setOpen(true);
+            }}
+          >
+            <Plus className="h-4 w-4" /> 添加设备
+          </Button>
+        </div>
       </div>
+
+      {importMsg && (
+        <div className="rounded-[var(--radius-card)] border border-border bg-bg-sub px-3 py-2 text-xs text-text-secondary">
+          {importMsg}
+        </div>
+      )}
 
       <div className="overflow-hidden rounded-[var(--radius-card)] border border-border bg-bg-sub">
         <Table>

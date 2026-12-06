@@ -35,7 +35,8 @@
 ![设备管理](./images/ui-devices.png)
 
 - 表格列：设备名、IP/主机名、分组、状态、最近在线、备注、操作。
-- 顶部提供搜索、分组筛选、添加设备；行内可编辑、删除、单机监控。
+- 顶部提供搜索、分组筛选、添加设备、**导入设备**；行内可编辑、删除、单机监控。
+- 「导入设备」选择 Agent 安装器在桌面生成的 `JL-D-Device-<计算机名>.json` 即可；按 IP/主机名去重，重复导入不会新增。
 - 状态更新来自后台状态通道：总览页 10 秒、其他页面 30 秒；进入本页会先立即扫描一次。
 - 删除设备会二次确认；离线设备无法打开单机监控。
 
@@ -71,9 +72,9 @@
 
 | 安装包 | 安装对象 | 状态 |
 | --- | --- | --- |
-| 被监控端 Agent 安装包 | 局域网内每台 PC | 已生成 `deploy/release/JL-D-Desktop-Mon-Agent-Setup-0.1.0.exe` |
+| 被监控端 Agent 安装包 | 局域网内每台 PC | 已生成 `deploy/release/JL-D-Desktop-Mon-Agent-Setup-0.1.0.exe`（Veyon 客户端 + 公钥 + WebAPI + 服务 + 防火墙 + 设备 JSON） |
 | 工作台安装包 | 机房控制机 | 待封装；当前以源码方式运行 |
 
-Agent 安装器执行的步骤：静默安装 Veyon 客户端 → 启用 WebAPI(11080) → KeyFile 认证 → 导入控制机公钥 → 注册并重启服务 → 防火墙放行，结束后打印本机 IPv4。详细说明见 [deploy/agent-installer/README.md](../deploy/agent-installer/README.md)。
+Agent 安装器执行的步骤：静默安装 Veyon 客户端 → 启用 WebAPI(11080) → KeyFile 认证 → 导入控制机公钥 → 注册并重启服务 → 防火墙放行 → 在桌面生成设备信息 JSON，拷贝到控制机后在「设备管理」→「导入设备」即可。详细说明见 [deploy/agent-installer/README.md](../deploy/agent-installer/README.md)。
 
 关键约束：**被监控端不安装 Agent，控制台就无法监控该 PC**——没有 Veyon Server/WebAPI，控制台既拿不到画面也拿不到在线状态。
