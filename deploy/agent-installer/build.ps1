@@ -4,17 +4,20 @@ $ErrorActionPreference = "Stop"
 
 $csc = Join-Path $env:SystemRoot "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 $deploy = Split-Path -Parent $PSScriptRoot
+$repo = Split-Path -Parent $deploy
 $setup = Join-Path $deploy "veyon-client\veyon-4.11.6.0-win64-setup.exe"
 $pubkey = Join-Path $deploy "veyon-client\teacher_public_key.pem"
+$icon = Join-Path $repo "src-tauri\icons\icon.ico"
 $outDir = Join-Path $deploy "release"
 $out = Join-Path $outDir "JL-D-Desktop-Mon-Agent-Setup-0.1.0.exe"
 
-foreach ($f in @($csc, $setup, $pubkey)) {
+foreach ($f in @($csc, $setup, $pubkey, $icon)) {
     if (-not (Test-Path $f)) { throw "缺少文件: $f" }
 }
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 & $csc /nologo /codepage:65001 /target:exe /platform:anycpu /optimize+ `
+    /win32icon:"$icon" `
     /win32manifest:"$PSScriptRoot\app.manifest" `
     "/resource:$setup,VeyonSetup" `
     "/resource:$pubkey,PublicKey" `
