@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 控制台依赖
+        run: npm ci
+      - name: 控制台检查
+        run: npm run check
+      - name: 控制台构建
+        run: npm run build
+      - name: 管理机依赖
+        working-directory: manager
+        run: npm ci
+      - name: 管理机检查
+        working-directory: manager
+        run: npm run check
+      - name: 管理机构建
+        working-directory: manager
+        run: npm run build

@@ -19,6 +19,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -29,6 +30,11 @@ chrono = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tokio = { version = "1", features = ["time", "rt", "sync", "macros"] }
 base64 = "0.22"
+rsa = { version = "0.9", features = ["pem", "sha2"] }
+sha2 = { version = "0.10", features = ["oid"] }
+flate2 = "1"
+rand = "0.8"
+livemon-protocol = { path = "../crates/livemon-protocol" }
 windows-sys = { version = "0.59", features = [
   "Win32_Security_Cryptography",
   "Win32_Foundation",

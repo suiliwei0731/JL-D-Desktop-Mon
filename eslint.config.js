@@ -5,7 +5,7 @@ import reactRefresh from "eslint-plugin-react-refresh";
 import prettierConfig from "eslint-config-prettier";
 
 export default tseslint.config(
-  { ignores: ["dist", "src-tauri", "node_modules", ".trae", ".agentdocs"] },
+  { ignores: ["dist", "src-tauri", "node_modules", "manager", "crates", ".trae", ".agentdocs"] },
   { extends: [js.configs.recommended, ...tseslint.configs.recommended] },
   {
     files: ["**/*.{ts,tsx}"],

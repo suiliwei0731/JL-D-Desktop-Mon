@@ -1,8 +1,8 @@
 import { create } from "zustand";
+import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@/lib/ipc";
-import { mockSettings, mockVeyonStatus } from "@/lib/mock";
 import * as svc from "@/services/deviceService";
-import type { Alert, Device, DeviceInput, Group, SessionStatus, Settings, VeyonStatus } from "@/types";
+import type { Alert, ApiResult, Device, DeviceInput, Group, ImportResult, Settings, SyncStatus, VeyonStatus } from "@/types";
 
 interface WorkbenchState {
   devices: Device[];
@@ -10,12 +10,15 @@ interface WorkbenchState {
   alerts: Alert[];
   settings: Settings;
   veyon: VeyonStatus;
-  session: SessionStatus;
+  syncStatus: SyncStatus | null;
+  /** 大屏查看中的设备 ID；null 表示未进入大屏 */
+  bigscreenDeviceId: number | null;
   /** 当前页设备的最新画面（只保留当前页，切页即清空释放） */
   frames: Record<number, string>;
   /** 当前页设备 ID，用于丢弃非当前页迟到的帧 */
   activePageIds: number[];
   loading: boolean;
+  loadError: string | null;
   search: string;
   filterGroupId: number | null;
   lastRefreshedAt: string | null;
@@ -28,12 +31,20 @@ interface WorkbenchState {
   updateDevice: (id: number, input: DeviceInput) => Promise<void>;
   removeDevice: (id: number) => Promise<void>;
   addGroup: (name: string, remark: string) => Promise<Group>;
+  updateGroup: (id: number, name: string, remark: string) => Promise<void>;
   removeGroup: (id: number) => Promise<void>;
   moveDevice: (deviceId: number, groupId: number | null) => Promise<void>;
   updateSettings: (patch: Partial<Settings>) => Promise<void>;
   detectVeyon: () => Promise<void>;
-  /** 打开单机监控；返回错误文案，成功返回 null */
-  openSession: (deviceId: number) => Promise<string | null>;
+  refreshSyncStatus: () => Promise<void>;
+  synchronize: () => Promise<void>;
+  importAgent: (path: string) => Promise<ImportResult>;
+  /** 进入大屏查看指定设备 */
+  enterBigScreen: (deviceId: number) => void;
+  /** 退出大屏查看 */
+  exitBigScreen: () => void;
+  /** 退出或被踢后清空全部监控数据，避免下一账号看到旧会话画面 */
+  reset: () => void;
   /** 订阅主进程轮询事件，返回取消订阅函数 */
   attachEvents: () => Promise<() => void>;
   applyStatus: (deviceId: number, status: string) => void;
@@ -44,33 +55,64 @@ const STATUSES: Device["status"][] = ["online", "offline", "connecting", "error"
 const toStatus = (s: string): Device["status"] =>
   STATUSES.includes(s as Device["status"]) ? (s as Device["status"]) : "unknown";
 
-const nextId = (items: { device_id: number }[] | { group_id: number }[]): number =>
-  items.reduce((m, x) => Math.max(m, "device_id" in x ? x.device_id : x.group_id), 0) + 1;
+const DEFAULT_SETTINGS: Settings = {
+  veyon_path: "",
+  webapi_port: 11080,
+  refresh_interval: 5,
+  frame_quality: 75,
+  frame_width: 1920,
+};
+
+const INITIAL_VEYON_STATUS: VeyonStatus = {
+  installed: false,
+  install_path: null,
+  cli_available: false,
+  service_running: null,
+  webapi_enabled: null,
+  webapi_port: null,
+  plugin_installed: null,
+};
+
+function unwrap<T>(result: ApiResult<T>, fallback: string): T {
+  if (!result.ok || result.data === undefined) {
+    throw new Error(result.error?.message ?? fallback);
+  }
+  return result.data;
+}
+
+const errorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : "主进程调用失败，请检查应用运行状态";
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   devices: [],
   groups: [],
   alerts: [],
-  settings: mockSettings,
-  veyon: mockVeyonStatus,
-  session: { active: false, device_id: null },
+  settings: DEFAULT_SETTINGS,
+  veyon: INITIAL_VEYON_STATUS,
+  syncStatus: null,
+  bigscreenDeviceId: null,
   frames: {},
   activePageIds: [],
   loading: false,
+  loadError: null,
   search: "",
   filterGroupId: null,
   lastRefreshedAt: null,
 
   loadAll: async () => {
-    set({ loading: true });
-    const [devices, groups, alerts, settings, session] = await Promise.all([
-      svc.listDevices(),
-      svc.listGroups(),
-      svc.listAlerts(),
-      svc.getSettings(),
-      svc.sessionStatus(),
-    ]);
-    set({ devices, groups, alerts, settings, session, loading: false, lastRefreshedAt: new Date().toISOString() });
+    set({ loading: true, loadError: null });
+    try {
+      const [devices, groups, alerts, settings, syncStatus] = await Promise.all([
+        svc.listDevices(),
+        svc.listGroups(),
+        svc.listAlerts(),
+        svc.getSettings(),
+        svc.getSyncStatus(),
+      ]);
+      set({ devices, groups, alerts, settings, syncStatus, loading: false, lastRefreshedAt: new Date().toISOString() });
+    } catch (error) {
+      set({ loading: false, loadError: errorMessage(error) });
+    }
   },
 
   reloadDevices: async () => {
@@ -84,92 +126,124 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setActivePage: (ids) => set({ activePageIds: ids, frames: {} }),
 
   addDevice: async (input) => {
-    if (isTauri()) {
-      const r = await svc.createDevice(input);
-      if (r.ok && r.data) {
-        await get().reloadDevices();
-        return r.data;
-      }
-    }
-    // 非 Tauri：本地模拟
-    const d: Device = {
-      device_id: nextId(get().devices) as number,
-      ...input,
-      status: "unknown",
-      last_seen: null,
-    };
-    set({ devices: [d, ...get().devices] });
-    return d;
+    const device = unwrap(await svc.createDevice(input), "添加设备失败");
+    await get().reloadDevices();
+    return device;
   },
 
   updateDevice: async (id, input) => {
-    if (isTauri()) {
-      await svc.updateDevice(id, input);
-      await get().reloadDevices();
-      return;
-    }
-    set({ devices: get().devices.map((d) => (d.device_id === id ? { ...d, ...input } : d)) });
+    unwrap(await svc.updateDevice(id, input), "更新设备失败");
+    await get().reloadDevices();
   },
 
   removeDevice: async (id) => {
-    if (isTauri()) {
-      await svc.deleteDevice(id);
+    try {
+      unwrap(await svc.deleteDevice(id), "删除设备失败");
       await get().reloadDevices();
-      return;
+    } catch (error) {
+      set({ loadError: errorMessage(error) });
     }
-    set({ devices: get().devices.filter((d) => d.device_id !== id) });
   },
 
   addGroup: async (name, remark) => {
-    if (isTauri()) {
-      const r = await svc.createGroup(name, remark);
-      if (r.ok && r.data) return r.data;
-    }
-    const g: Group = { group_id: nextId(get().groups) as number, name, remark };
-    set({ groups: [...get().groups, g] });
-    return g;
+    const group = unwrap(await svc.createGroup(name, remark), "创建分组失败");
+    set({ groups: [...get().groups, group] });
+    return group;
+  },
+
+  updateGroup: async (id, name, remark) => {
+    unwrap(await svc.updateGroup(id, name, remark), "更新分组失败");
+    const groups = await svc.listGroups();
+    set({ groups, lastRefreshedAt: new Date().toISOString() });
   },
 
   removeGroup: async (id) => {
-    if (isTauri()) {
-      await svc.deleteGroup(id);
+    try {
+      unwrap(await svc.deleteGroup(id), "删除分组失败");
+      set({ groups: get().groups.filter((g) => g.group_id !== id) });
+    } catch (error) {
+      set({ loadError: errorMessage(error) });
     }
-    set({ groups: get().groups.filter((g) => g.group_id !== id) });
   },
 
   moveDevice: async (deviceId, groupId) => {
-    if (isTauri()) {
-      await svc.moveDevice(deviceId, groupId);
-      await get().reloadDevices();
-      return;
-    }
-    set({ devices: get().devices.map((d) => (d.device_id === deviceId ? { ...d, group_id: groupId } : d)) });
+    unwrap(await svc.moveDevice(deviceId, groupId), "移动设备分组失败");
+    await get().reloadDevices();
   },
 
   updateSettings: async (patch) => {
     const next = { ...get().settings, ...patch };
-    if (isTauri()) {
-      await svc.saveSettings(next);
-    }
     set({ settings: next });
+    try {
+      unwrap(await svc.saveSettings(next), "保存设置失败");
+    } catch (error) {
+      set({ loadError: errorMessage(error) });
+    }
   },
 
   detectVeyon: async () => {
-    const veyon = await svc.detectVeyon();
-    set({ veyon });
+    try {
+      const veyon = await svc.detectVeyon();
+      set({ veyon });
+    } catch (error) {
+      set({ loadError: errorMessage(error) });
+    }
   },
 
-  openSession: async (deviceId) => {
-    if (!isTauri()) return "单机监控需在桌面端运行";
-    const r = await svc.openSession(deviceId);
-    if (!r.ok) return r.error?.message ?? "打开单机监控失败";
-    set({ session: { active: true, device_id: deviceId } });
-    return null;
+  refreshSyncStatus: async () => {
+    try {
+      set({ syncStatus: await svc.getSyncStatus() });
+    } catch (error) {
+      set({ loadError: errorMessage(error) });
+    }
   },
+
+  synchronize: async () => {
+    set({ loading: true, loadError: null });
+    try {
+      const syncStatus = await svc.syncNow();
+      const [devices, groups] = await Promise.all([svc.listDevices(), svc.listGroups()]);
+      set({ devices, groups, syncStatus, loading: false, lastRefreshedAt: new Date().toISOString() });
+    } catch (error) {
+      set({ loading: false, loadError: errorMessage(error) });
+      throw error;
+    }
+  },
+
+  importAgent: async (path) => {
+    const result = unwrap(await svc.importAgentDevice(path), "导入 Agent 设备失败");
+    const [devices, groups, syncStatus] = await Promise.all([
+      svc.listDevices(),
+      svc.listGroups(),
+      svc.getSyncStatus(),
+    ]);
+    set({ devices, groups, syncStatus, lastRefreshedAt: new Date().toISOString() });
+    return result;
+  },
+
+  enterBigScreen: (deviceId) => set({ bigscreenDeviceId: deviceId }),
+  exitBigScreen: () => set({ bigscreenDeviceId: null }),
+
+  reset: () =>
+    set({
+      devices: [],
+      groups: [],
+      alerts: [],
+      settings: DEFAULT_SETTINGS,
+      veyon: INITIAL_VEYON_STATUS,
+      syncStatus: null,
+      bigscreenDeviceId: null,
+      frames: {},
+      activePageIds: [],
+      loading: false,
+      loadError: null,
+      search: "",
+      filterGroupId: null,
+      lastRefreshedAt: null,
+    }),
 
   attachEvents: async () => {
     if (!isTauri()) return () => {};
-    const { listen } = await import("@tauri-apps/api/event");
     const unStatus = await listen<{ deviceId: number; status: string; detail?: string }>(
       "veyon://status",
       (e) => get().applyStatus(e.payload.deviceId, e.payload.status),
@@ -177,13 +251,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const unFrame = await listen<{ deviceId: number; dataUrl: string }>("veyon://frame", (e) =>
       get().applyFrame(e.payload.deviceId, e.payload.dataUrl),
     );
-    const unSession = await listen<SessionStatus>("veyon://session", (e) =>
-      set({ session: e.payload }),
-    );
+    const unSync = await listen("sync://changed", () => {
+      // 初次登录由 loadAll 取全量；退出后的迟到事件直接丢弃。
+      if (get().syncStatus === null) return;
+      void Promise.all([svc.listDevices(), svc.listGroups(), svc.getSyncStatus()])
+        .then(([devices, groups, syncStatus]) => {
+          if (get().syncStatus === null || syncStatus.last_sync_version < 0) return;
+          set({ devices, groups, syncStatus, lastRefreshedAt: new Date().toISOString() });
+        })
+        .catch((error: unknown) => set({ loadError: errorMessage(error) }));
+    });
     return () => {
       unStatus();
       unFrame();
-      unSession();
+      unSync();
     };
   },
 

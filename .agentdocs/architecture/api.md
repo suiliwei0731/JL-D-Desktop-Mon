@@ -1,6 +1,6 @@
 # 外部接口：Veyon WebAPI + CLI
 
-本项目唯一外部系统依赖是 Veyon 4.11.6。所有调用必须溯源官方文档（`docs.veyon.io`），不得虚构接口。
+本文件记录监控引擎 Veyon 4.11.6 的外部接口。所有 Veyon 调用必须溯源官方文档（`docs.veyon.io`），不得虚构接口。独立管理机协议和腾讯云 COS 归档不属于 Veyon API，见 `architecture/manager.md`、ADR-004 和 ADR-005。
 
 ## Veyon WebAPI（HTTP，默认端口 11080）
 
@@ -68,7 +68,7 @@
 | `config` | `get <key>` / `set <key> <val>` / `import` / `export` / `list` | 配置读写（如 `WebAPI/HttpServerEnabled`、`WebAPI/HttpServerPort`） |
 | `authkeys` | `create` / `import` / `export` / `list` / `setaccessgroup` | 认证密钥管理 |
 | `networkobjects` | `add` / `import` / `export` / `list` / `dump` / `remove` | Veyon 内置设备目录（可选同步） |
-| `remoteaccess` | `view <host>` / `control <host>` | 打开原生远程查看/控制窗口 |
+| `remoteaccess` | `view <host>` / `control <host>` | 打开原生远程查看/控制窗口（**本项目已不再调用**，单机查看改用应用内大屏模式，见 ADR-003） |
 | `feature` | `start/stop <host> <feature>` | 远程功能控制（后续扩展） |
 | `webapi` | `runserver` | Proxy 模式独立运行 WebAPI 服务 |
 | `plugin` | `list` / `show` | 已装插件（确认 WebAPI 插件存在） |

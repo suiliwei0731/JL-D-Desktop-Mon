@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-canvas: var(--bg-base);
+  --color-panel: var(--bg-sub);
+  --color-raised: var(--bg-elevated);
+  --color-line: var(--border);
+  --color-primary: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-online: var(--status-online);
+  --color-offline: var(--status-offline);
+  --color-warning: var(--status-warning);
+  --color-error: var(--status-error);
+}
+
+:root {
+  --bg-base: #0f1115;
+  --bg-sub: #161a21;
+  --bg-elevated: #1e2430;
+  --border: #2a3140;
+  --text-primary: #e6e9ef;
+  --text-secondary: #9aa4b2;
+  --accent: #3b82f6;
+  --accent-hover: #2563eb;
+  --status-online: #22c55e;
+  --status-offline: #6b7280;
+  --status-warning: #eab308;
+  --status-error: #ef4444;
+  font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--text-primary);
+  background: var(--bg-base);
+  font-synthesis: none;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 1280px;
+  min-height: 100vh;
+  background: var(--bg-base);
+}
+
+button,
+input {
+  font: inherit;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: var(--accent);
+  color: var(--text-primary);
+}

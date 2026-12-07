@@ -1,18 +1,22 @@
-// Tauri command 层：仅做参数接收 + 调仓库 + 统一返回，不含业务逻辑。
-// 命令名采用 snake_case（前端 invoke 字符串需与之一致）。
+// Tauri command 层：参数接收、会话门禁与仓库/适配层调用。
+pub mod auth;
+
+use livemon_protocol::Action;
 use tauri::{AppHandle, State};
 
+use crate::auth::AuthState;
 use crate::db::{repository, Db};
 use crate::error::wrap;
+use crate::media;
 use crate::models::{
-    Alert, ApiResult, Device, DeviceInput, Group, GroupInput, Settings, TestConnectionResult,
-    VeyonStatus,
+    Alert, ApiResult, Device, DeviceInput, Group, GroupInput, Settings, VeyonStatus,
 };
+use crate::sync::{self, agent, ImportResult, SyncState, SyncStatus};
 use crate::veyon::{
-    cli, detect, poller,
+    detect, poller,
     poller::PollControl,
     secret,
-    session::{self, SessionState, SessionStatus},
+    stream::{StreamInfo, StreamState, StreamStatus},
     VeyonAuthKey,
 };
 
@@ -25,122 +29,348 @@ macro_rules! lock_conn {
     };
 }
 
-// ---------- 设备 ----------
+macro_rules! require_auth {
+    ($auth:expr) => {
+        if let Err(error) = $auth.require() {
+            return error.into_result();
+        }
+    };
+}
+
+// ---------- 设备（写入只转发管理机） ----------
 
 #[tauri::command]
-pub fn device_list(db: State<'_, Db>) -> ApiResult<Vec<Device>> {
+pub fn device_list(db: State<'_, Db>, auth: State<'_, AuthState>) -> ApiResult<Vec<Device>> {
+    require_auth!(auth);
     let conn = lock_conn!(db);
     wrap(repository::list_devices(&conn))
 }
 
-#[tauri::command]
-pub fn device_create(db: State<'_, Db>, input: DeviceInput) -> ApiResult<Device> {
-    let conn = lock_conn!(db);
-    wrap(repository::create_device(&conn, &input))
+#[tauri::command(async)]
+pub fn device_create(
+    app: AppHandle,
+    db: State<'_, Db>,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+    input: DeviceInput,
+) -> ApiResult<Device> {
+    require_auth!(auth);
+    let input = protocol_device_input(input);
+    let result = sync.submit(&app, &auth, move |session, operation_id| {
+        Action::DeviceCreate {
+            username: session.info.username.clone(),
+            token: session.token.clone(),
+            operation_id,
+            input,
+        }
+    });
+    wrap(result.and_then(|result| sync::written_device(&db, &result, None)))
 }
 
-#[tauri::command]
-pub fn device_update(db: State<'_, Db>, id: i64, input: DeviceInput) -> ApiResult<Device> {
-    let conn = lock_conn!(db);
-    wrap(repository::update_device(&conn, id, &input))
+#[tauri::command(async)]
+pub fn device_update(
+    app: AppHandle,
+    db: State<'_, Db>,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+    id: i64,
+    input: DeviceInput,
+) -> ApiResult<Device> {
+    require_auth!(auth);
+    let expected_version = {
+        let conn = lock_conn!(db);
+        match repository::get_device(&conn, id) {
+            Ok(device) => device.entity_version,
+            Err(error) => return error.into_result(),
+        }
+    };
+    let input = protocol_device_input(input);
+    let result = sync.submit(&app, &auth, move |session, operation_id| {
+        Action::DeviceUpdate {
+            username: session.info.username.clone(),
+            token: session.token.clone(),
+            operation_id,
+            device_id: id,
+            expected_version,
+            input,
+        }
+    });
+    wrap(result.and_then(|result| sync::written_device(&db, &result, Some(id))))
 }
 
-#[tauri::command]
-pub fn device_delete(db: State<'_, Db>, id: i64) -> ApiResult<bool> {
-    let conn = lock_conn!(db);
-    wrap(repository::delete_device(&conn, id))
-}
-
-#[tauri::command]
-pub fn device_test_connection(_id: i64) -> ApiResult<TestConnectionResult> {
-    // Task 8/9 接入真实 Veyon 检测前的占位
-    ApiResult::err("NOT_IMPLEMENTED", "连接测试将在 Veyon 适配层接入后可用")
+#[tauri::command(async)]
+pub fn device_delete(
+    app: AppHandle,
+    db: State<'_, Db>,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+    id: i64,
+) -> ApiResult<bool> {
+    require_auth!(auth);
+    let expected_version = {
+        let conn = lock_conn!(db);
+        match repository::get_device(&conn, id) {
+            Ok(device) => device.entity_version,
+            Err(error) => return error.into_result(),
+        }
+    };
+    let result = sync.submit(&app, &auth, move |session, operation_id| {
+        Action::DeviceDelete {
+            username: session.info.username.clone(),
+            token: session.token.clone(),
+            operation_id,
+            device_id: id,
+            expected_version,
+        }
+    });
+    wrap(result.map(|_| true))
 }
 
 // ---------- 分组 ----------
 
 #[tauri::command]
-pub fn group_list(db: State<'_, Db>) -> ApiResult<Vec<Group>> {
+pub fn group_list(db: State<'_, Db>, auth: State<'_, AuthState>) -> ApiResult<Vec<Group>> {
+    require_auth!(auth);
     let conn = lock_conn!(db);
     wrap(repository::list_groups(&conn))
 }
 
-#[tauri::command]
-pub fn group_create(db: State<'_, Db>, input: GroupInput) -> ApiResult<Group> {
-    let conn = lock_conn!(db);
-    wrap(repository::create_group(&conn, &input))
-}
-
-#[tauri::command]
-pub fn group_delete(db: State<'_, Db>, id: i64) -> ApiResult<bool> {
-    let conn = lock_conn!(db);
-    wrap(repository::delete_group(&conn, id))
-}
-
-#[tauri::command]
-pub fn group_move_device(
+#[tauri::command(async)]
+pub fn group_create(
+    app: AppHandle,
     db: State<'_, Db>,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+    input: GroupInput,
+) -> ApiResult<Group> {
+    require_auth!(auth);
+    let input = protocol_group_input(input);
+    let result = sync.submit(&app, &auth, move |session, operation_id| {
+        Action::GroupCreate {
+            username: session.info.username.clone(),
+            token: session.token.clone(),
+            operation_id,
+            input,
+        }
+    });
+    wrap(result.and_then(|result| sync::written_group(&db, &result, None)))
+}
+
+#[tauri::command(async)]
+pub fn group_update(
+    app: AppHandle,
+    db: State<'_, Db>,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+    id: i64,
+    input: GroupInput,
+) -> ApiResult<Group> {
+    require_auth!(auth);
+    let expected_version = {
+        let conn = lock_conn!(db);
+        match repository::get_group(&conn, id) {
+            Ok(group) => group.entity_version,
+            Err(error) => return error.into_result(),
+        }
+    };
+    let input = protocol_group_input(input);
+    let result = sync.submit(&app, &auth, move |session, operation_id| {
+        Action::GroupUpdate {
+            username: session.info.username.clone(),
+            token: session.token.clone(),
+            operation_id,
+            group_id: id,
+            expected_version,
+            input,
+        }
+    });
+    wrap(result.and_then(|result| sync::written_group(&db, &result, Some(id))))
+}
+
+#[tauri::command(async)]
+pub fn group_delete(
+    app: AppHandle,
+    db: State<'_, Db>,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+    id: i64,
+) -> ApiResult<bool> {
+    require_auth!(auth);
+    let expected_version = {
+        let conn = lock_conn!(db);
+        match repository::get_group(&conn, id) {
+            Ok(group) => group.entity_version,
+            Err(error) => return error.into_result(),
+        }
+    };
+    let result = sync.submit(&app, &auth, move |session, operation_id| {
+        Action::GroupDelete {
+            username: session.info.username.clone(),
+            token: session.token.clone(),
+            operation_id,
+            group_id: id,
+            expected_version,
+        }
+    });
+    wrap(result.map(|_| true))
+}
+
+#[tauri::command(async)]
+pub fn group_move_device(
+    app: AppHandle,
+    db: State<'_, Db>,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
     device_id: i64,
     group_id: Option<i64>,
 ) -> ApiResult<bool> {
-    let conn = lock_conn!(db);
-    wrap(repository::move_device(&conn, device_id, group_id))
+    require_auth!(auth);
+    let expected_version = {
+        let conn = lock_conn!(db);
+        match repository::get_device(&conn, device_id) {
+            Ok(device) => device.entity_version,
+            Err(error) => return error.into_result(),
+        }
+    };
+    let result = sync.submit(&app, &auth, move |session, operation_id| {
+        Action::DeviceMove {
+            username: session.info.username.clone(),
+            token: session.token.clone(),
+            operation_id,
+            device_id,
+            expected_version,
+            group_id,
+        }
+    });
+    wrap(result.map(|_| true))
 }
 
-// ---------- 配置 ----------
+// ---------- 同步与 Agent 导入 ----------
 
 #[tauri::command]
-pub fn settings_get(db: State<'_, Db>) -> ApiResult<Settings> {
+pub fn sync_status_get(
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+) -> ApiResult<SyncStatus> {
+    require_auth!(auth);
+    ApiResult::ok(sync.status())
+}
+
+#[tauri::command(async)]
+pub fn sync_now(
+    app: AppHandle,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+) -> ApiResult<SyncStatus> {
+    require_auth!(auth);
+    wrap(sync.sync_now(&app, &auth))
+}
+
+#[tauri::command(async)]
+pub fn device_import_agent(
+    app: AppHandle,
+    auth: State<'_, AuthState>,
+    sync: State<'_, SyncState>,
+    path: String,
+) -> ApiResult<ImportResult> {
+    require_auth!(auth);
+    let input = match agent::read_agent_file(&path) {
+        Ok(input) => input,
+        Err(error) => return error.into_result(),
+    };
+    let result = sync.submit(&app, &auth, move |session, operation_id| {
+        Action::AgentImport {
+            username: session.info.username.clone(),
+            token: session.token.clone(),
+            operation_id,
+            devices: vec![input],
+        }
+    });
+    wrap(result.map(|result| ImportResult {
+        imported_count: result.imported_count,
+        skipped_count: result.skipped_count,
+        server_version: result.server_version,
+    }))
+}
+
+fn protocol_device_input(input: DeviceInput) -> livemon_protocol::DeviceInput {
+    livemon_protocol::DeviceInput {
+        device_name: input.device_name,
+        hostname: input.hostname,
+        ip_address: input.ip_address,
+        group_id: input.group_id,
+        remark: input.remark,
+    }
+}
+
+fn protocol_group_input(input: GroupInput) -> livemon_protocol::GroupInput {
+    livemon_protocol::GroupInput {
+        name: input.name,
+        remark: input.remark,
+    }
+}
+
+// ---------- 本机配置与异常 ----------
+
+#[tauri::command]
+pub fn settings_get(db: State<'_, Db>, auth: State<'_, AuthState>) -> ApiResult<Settings> {
+    require_auth!(auth);
     let conn = lock_conn!(db);
     wrap(repository::get_settings(&conn))
 }
 
 #[tauri::command]
-pub fn settings_set(db: State<'_, Db>, settings: Settings) -> ApiResult<Settings> {
+pub fn settings_set(
+    db: State<'_, Db>,
+    auth: State<'_, AuthState>,
+    settings: Settings,
+) -> ApiResult<Settings> {
+    require_auth!(auth);
     let conn = lock_conn!(db);
     wrap(repository::set_settings(&conn, &settings))
 }
 
-// ---------- 异常 ----------
-
 #[tauri::command]
-pub fn alert_list(db: State<'_, Db>) -> ApiResult<Vec<Alert>> {
+pub fn alert_list(db: State<'_, Db>, auth: State<'_, AuthState>) -> ApiResult<Vec<Alert>> {
+    require_auth!(auth);
     let conn = lock_conn!(db);
     wrap(repository::list_alerts(&conn))
 }
 
 // ---------- Veyon ----------
 
-/// 读取设置中的 Veyon 路径（短暂持锁，不做耗时操作）
-fn veyon_path(db: &State<'_, Db>) -> Result<String, ApiResult<bool>> {
+fn veyon_path(db: &Db) -> Result<String, ApiResult<bool>> {
     match db.0.lock() {
         Ok(conn) => Ok(repository::get_settings(&conn)
-            .map(|s| s.veyon_path)
+            .map(|settings| settings.veyon_path)
             .unwrap_or_default()),
         Err(_) => Err(ApiResult::err("DB_ERROR", "数据库锁失败")),
     }
 }
 
 #[tauri::command]
-pub fn veyon_detect(db: State<'_, Db>) -> ApiResult<VeyonStatus> {
-    let explicit = match veyon_path(&db) {
-        Ok(p) => p,
-        Err(_) => return ApiResult::err("DB_ERROR", "数据库锁失败"),
-    };
-    ApiResult::ok(detect::detect(&explicit))
+pub fn veyon_detect(db: State<'_, Db>, auth: State<'_, AuthState>) -> ApiResult<VeyonStatus> {
+    require_auth!(auth);
+    match veyon_path(&db) {
+        Ok(path) => ApiResult::ok(detect::detect(&path)),
+        Err(_) => ApiResult::err("DB_ERROR", "数据库锁失败"),
+    }
 }
 
 #[tauri::command]
-pub fn veyon_authkey_status(app: AppHandle) -> ApiResult<bool> {
+pub fn veyon_authkey_status(app: AppHandle, auth: State<'_, AuthState>) -> ApiResult<bool> {
+    require_auth!(auth);
     ApiResult::ok(secret::exists(&app))
 }
 
 #[tauri::command]
 pub fn veyon_set_authkey(
     app: AppHandle,
+    auth: State<'_, AuthState>,
     keyname: String,
     private_key_pem: String,
 ) -> ApiResult<bool> {
+    require_auth!(auth);
     wrap(
         secret::save(
             &app,
@@ -154,108 +384,147 @@ pub fn veyon_set_authkey(
 }
 
 #[tauri::command]
-pub fn veyon_clear_authkey(app: AppHandle) -> ApiResult<bool> {
+pub fn veyon_clear_authkey(app: AppHandle, auth: State<'_, AuthState>) -> ApiResult<bool> {
+    require_auth!(auth);
     wrap(secret::clear(&app).map(|_| true))
 }
 
-// ---------- 单机监控（Veyon 原生窗口） ----------
-
-#[tauri::command]
-pub fn device_session_status(session: State<'_, SessionState>) -> ApiResult<SessionStatus> {
-    ApiResult::ok(session.status())
-}
-
-/// 打开 Veyon 原生单机监控窗口（初始仅查看，窗口工具栏可切换为控制）。
-/// 全局同一时间只允许一个窗口；窗口关闭后由后台线程自动解除锁定。
-#[tauri::command]
-pub fn device_open_session(
+/// 建立推流并暂停总览抓帧；失败时保持总览轮询不变。
+#[tauri::command(async)]
+pub fn veyon_stream_start(
     app: AppHandle,
     db: State<'_, Db>,
-    session: State<'_, SessionState>,
+    ctl: State<'_, PollControl>,
+    stream: State<'_, StreamState>,
+    auth: State<'_, AuthState>,
     device_id: i64,
-) -> ApiResult<bool> {
-    let path = match veyon_path(&db) {
-        Ok(p) => p,
-        Err(_) => return ApiResult::err("DB_ERROR", "数据库锁失败"),
-    };
+) -> ApiResult<StreamInfo> {
+    require_auth!(auth);
     let device = {
         let conn = lock_conn!(db);
-        match repository::list_devices(&conn) {
-            Ok(list) => list.into_iter().find(|d| d.device_id == device_id),
-            Err(e) => return e.into_result(),
+        match repository::get_device(&conn, device_id) {
+            Ok(device) => device,
+            Err(error) => return error.into_result(),
         }
     };
-    let Some(device) = device else {
-        return ApiResult::err("NOT_FOUND", "设备不存在");
+    let key = match secret::load(&app) {
+        Ok(Some(key)) => key,
+        Ok(None) => return ApiResult::err("CRYPTO_ERROR", "未配置 AuthKeys 私钥"),
+        Err(error) => return error.into_result(),
     };
-    if device.status != "online" {
-        return ApiResult::err("DEVICE_OFFLINE", "设备当前离线，无法打开单机监控");
-    }
-    if let Err(e) = cli::validate_host(&device.ip_address) {
-        return e.into_result();
-    }
-    let Some(exe) = cli::locate(&path) else {
-        return ApiResult::err("VEYON_NOT_FOUND", "未找到 veyon-cli，请检查 Veyon 安装或设置路径");
-    };
-    if let Err(active) = session.begin(device_id) {
-        let message = match active {
-            Some(id) => format!("已有单机监控窗口打开（设备 ID {id}），请先关闭后再打开新的窗口"),
-            None => "已有单机监控窗口打开，请先关闭后再打开新的窗口".to_string(),
-        };
-        return ApiResult::err("SESSION_ACTIVE", message);
-    }
-    // 私钥名用于 veyon-cli 直接定位 AuthKeys 私钥；读取失败时退回自动探测
-    let keyname = match secret::load(&app) {
-        Ok(Some(key)) => Some(key.keyname),
-        _ => None,
-    };
-    match cli::spawn_view(&exe, &device.ip_address, keyname.as_deref()) {
-        Ok(child) => {
-            // 单机监控属敏感操作，写入审计记录；窗口内切换控制无法在此感知
-            if let Ok(conn) = db.0.lock() {
-                let _ = repository::create_alert(
-                    &conn,
-                    Some(device_id),
-                    "remote_view",
-                    &format!("打开单机监控: {} ({})", device.device_name, device.ip_address),
-                );
-            }
-            session::watch_exit(app.clone(), child, device_id);
-            session::emit_started(&app, device_id);
-            ApiResult::ok(true)
+    match stream.start(&device.ip_address, &key.keyname, &key.private_key_pem) {
+        Ok(info) => {
+            ctl.set_paused(true);
+            ApiResult::ok(info)
         }
-        Err(e) => {
-            session.end(device_id);
-            e.into_result()
+        Err(error) => {
+            ctl.set_paused(false);
+            error.into_result()
         }
     }
 }
 
+#[tauri::command(async)]
+pub fn veyon_stream_stop(
+    ctl: State<'_, PollControl>,
+    stream: State<'_, StreamState>,
+    auth: State<'_, AuthState>,
+) -> ApiResult<bool> {
+    require_auth!(auth);
+    stream.stop();
+    ctl.set_paused(false);
+    ApiResult::ok(true)
+}
+
+/// 未登录时返回空二进制，不泄露任何已缓存推流内容。
+#[tauri::command(async)]
+pub fn veyon_stream_poll(
+    stream: State<'_, StreamState>,
+    auth: State<'_, AuthState>,
+) -> tauri::ipc::Response {
+    if auth.require().is_err() {
+        return tauri::ipc::Response::new(Vec::new());
+    }
+    tauri::ipc::Response::new(stream.take_frame())
+}
+
 #[tauri::command]
-pub fn veyon_start_polling(app: AppHandle, ctl: State<'_, PollControl>) -> ApiResult<bool> {
+pub fn veyon_stream_status(
+    stream: State<'_, StreamState>,
+    auth: State<'_, AuthState>,
+) -> ApiResult<StreamStatus> {
+    require_auth!(auth);
+    ApiResult::ok(stream.status())
+}
+
+// ---------- 媒体保存（截图 / 录屏 → 桌面） ----------
+
+#[tauri::command]
+pub fn media_save_png(
+    app: AppHandle,
+    auth: State<'_, AuthState>,
+    name: String,
+    bytes: Vec<u8>,
+) -> ApiResult<String> {
+    require_auth!(auth);
+    match media::save_png(&app, &name, &bytes) {
+        Ok(path) => ApiResult::ok(path.to_string_lossy().to_string()),
+        Err(error) => error.into_result(),
+    }
+}
+
+#[tauri::command]
+pub fn media_save_mp4(
+    app: AppHandle,
+    auth: State<'_, AuthState>,
+    name: String,
+    bytes: Vec<u8>,
+) -> ApiResult<String> {
+    require_auth!(auth);
+    match media::save_mp4(&app, &name, &bytes) {
+        Ok(path) => ApiResult::ok(path.to_string_lossy().to_string()),
+        Err(error) => error.into_result(),
+    }
+}
+
+#[tauri::command]
+pub fn veyon_start_polling(
+    app: AppHandle,
+    ctl: State<'_, PollControl>,
+    auth: State<'_, AuthState>,
+) -> ApiResult<bool> {
+    require_auth!(auth);
     poller::start(app, &ctl);
     ApiResult::ok(true)
 }
 
 #[tauri::command]
-pub fn veyon_stop_polling(ctl: State<'_, PollControl>) -> ApiResult<bool> {
+pub fn veyon_stop_polling(
+    ctl: State<'_, PollControl>,
+    auth: State<'_, AuthState>,
+) -> ApiResult<bool> {
+    require_auth!(auth);
     poller::stop(&ctl);
     ApiResult::ok(true)
 }
 
 #[tauri::command]
-pub fn veyon_polling_status(ctl: State<'_, PollControl>) -> ApiResult<bool> {
+pub fn veyon_polling_status(
+    ctl: State<'_, PollControl>,
+    auth: State<'_, AuthState>,
+) -> ApiResult<bool> {
+    require_auth!(auth);
     ApiResult::ok(ctl.is_running())
 }
 
-/// 前端上报当前页设备与状态轮询间隔：只有当前页设备抓画面，新页设备下一 tick 立即抓取。
-/// status_interval 单位秒：总览 10，其他页面 30。
 #[tauri::command]
 pub fn veyon_set_view(
     ctl: State<'_, PollControl>,
+    auth: State<'_, AuthState>,
     device_ids: Vec<i64>,
     status_interval: i64,
 ) -> ApiResult<bool> {
+    require_auth!(auth);
     ctl.set_view(device_ids, status_interval);
     ApiResult::ok(true)
 }

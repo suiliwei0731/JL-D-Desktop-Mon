@@ -20,7 +20,9 @@ fn spawn_mock(mode: Mode) -> u16 {
         for stream in listener.incoming().take(8) {
             let Ok(mut stream) = stream else { continue };
             let mut buf = [0u8; 4096];
-            let Ok(n) = stream.read(&mut buf) else { continue };
+            let Ok(n) = stream.read(&mut buf) else {
+                continue;
+            };
             let req = String::from_utf8_lossy(&buf[..n]).to_string();
             let first = req.lines().next().unwrap_or("");
             let mut parts = first.split_whitespace();
@@ -45,7 +47,10 @@ fn route(mode: Mode, method: &str, path: &str) -> (u16, Vec<u8>) {
     if path.starts_with("/api/v1/hoststate") {
         (200, br#"{"state":"online"}"#.to_vec())
     } else if path.starts_with("/api/v1/authentication") && method == "POST" {
-        (200, br#"{"connection-uid":"uid-123","validUntil":0}"#.to_vec())
+        (
+            200,
+            br#"{"connection-uid":"uid-123","validUntil":0}"#.to_vec(),
+        )
     } else if path.starts_with("/api/v1/framebuffer") {
         match mode {
             Mode::Ok => (200, vec![0xFF, 0xD8, 0xFF, 0xD9]),
@@ -87,7 +92,7 @@ async fn framebuffer_returns_bytes() {
     let port = spawn_mock(Mode::Ok);
     let api = WebApi::new();
     let bytes = api
-        .framebuffer("127.0.0.1", port, "uid-123", 60, 480)
+        .framebuffer("127.0.0.1", port, "uid-123", 60, Some(480))
         .await
         .unwrap();
     assert_eq!(bytes, vec![0xFF, 0xD8, 0xFF, 0xD9]);
@@ -98,7 +103,7 @@ async fn framebuffer_401_is_http_error() {
     let port = spawn_mock(Mode::Unauthorized);
     let api = WebApi::new();
     let err = api
-        .framebuffer("127.0.0.1", port, "uid-123", 60, 480)
+        .framebuffer("127.0.0.1", port, "uid-123", 60, Some(480))
         .await
         .unwrap_err();
     assert_eq!(err.status(), Some(401));

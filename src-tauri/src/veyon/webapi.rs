@@ -124,17 +124,19 @@ impl WebApi {
             .map_err(|e| WebApiError::Parse(e.to_string()))
     }
 
-    /// GET /api/v1/framebuffer（带 Connection-Uid 头），返回 JPEG 字节
+    /// GET /api/v1/framebuffer（带 Connection-Uid 头），返回 JPEG 字节。
+    /// width 为 None 时不传 width 参数，Veyon 返回原始（多屏合并）分辨率。
     pub async fn framebuffer(
         &self,
         ip: &str,
         port: u16,
         connection_uid: &str,
         quality: u32,
-        width: u32,
+        width: Option<u32>,
     ) -> Result<Vec<u8>, WebApiError> {
+        let width_param = width.map(|w| format!("&width={w}")).unwrap_or_default();
         let url = format!(
-            "{}/api/v1/framebuffer?format=jpeg&quality={quality}&width={width}",
+            "{}/api/v1/framebuffer?format=jpeg&quality={quality}{width_param}",
             Self::base(ip, port)
         );
         let resp = self

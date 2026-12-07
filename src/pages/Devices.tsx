@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { MonitorPlay, Pencil, Plus, Trash2, Upload } from "lucide-react";
 import { DeviceFormDialog } from "@/components/device/DeviceFormDialog";
 import { StatusBadge } from "@/components/device/StatusBadge";
@@ -7,15 +8,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { formatDateTime } from "@/lib/utils";
 import { useWorkbenchStore } from "@/stores/useWorkbenchStore";
 import type { Device, DeviceInput } from "@/types";
-
-interface DeviceJson {
-  type?: string;
-  device_name?: string;
-  hostname?: string;
-  ip_address?: string;
-  group_name?: string;
-  remark?: string;
-}
 
 function match(d: Device, search: string, groupId: number | null): boolean {
   if (groupId !== null && d.group_id !== groupId) return false;
@@ -29,17 +21,17 @@ export function Devices() {
   const groups = useWorkbenchStore((s) => s.groups);
   const search = useWorkbenchStore((s) => s.search);
   const filterGroupId = useWorkbenchStore((s) => s.filterGroupId);
-  const session = useWorkbenchStore((s) => s.session);
-  const openSession = useWorkbenchStore((s) => s.openSession);
+  const bigscreenDeviceId = useWorkbenchStore((s) => s.bigscreenDeviceId);
+  const enterBigScreen = useWorkbenchStore((s) => s.enterBigScreen);
   const addDevice = useWorkbenchStore((s) => s.addDevice);
   const updateDevice = useWorkbenchStore((s) => s.updateDevice);
   const removeDevice = useWorkbenchStore((s) => s.removeDevice);
+  const importAgent = useWorkbenchStore((s) => s.importAgent);
 
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<Device | null>(null);
   const [importing, setImporting] = useState(false);
   const [importMsg, setImportMsg] = useState<string | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
 
   const filtered = devices.filter((d) => match(d, search, filterGroupId));
   const groupName = (id: number | null) => groups.find((g) => g.group_id === id)?.name ?? "未分组";
@@ -49,54 +41,27 @@ export function Devices() {
     else await addDevice(input);
   };
 
-  /** 导入 Agent 安装器生成的设备 JSON；按 IP/主机名去重 */
-  const handleImportFile = async (file: File) => {
-    setImporting(true);
+  /** 文件选择只返回路径；JSON 读取、格式校验和权威导入均在 Rust/管理机完成。 */
+  const handleImport = async () => {
     setImportMsg(null);
+    const selected = await openFileDialog({
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Agent 设备信息", extensions: ["json"] }],
+    });
+    if (typeof selected !== "string") return;
+    setImporting(true);
     try {
-      const parsed = JSON.parse(await file.text());
-      const items: DeviceJson[] = Array.isArray(parsed) ? parsed : [parsed];
-      const seen = new Set<string>();
-      devices.forEach((d) => {
-        seen.add(d.ip_address.trim());
-        if (d.hostname) seen.add(d.hostname.trim().toLowerCase());
-      });
-
-      const added: string[] = [];
-      for (const item of items) {
-        if (!item || typeof item !== "object") continue;
-        const ip = (item.ip_address ?? "").trim();
-        const hostname = (item.hostname ?? "").trim();
-        const name = (item.device_name || hostname || ip).trim();
-        if (!ip || !name) continue;
-        if (seen.has(ip) || (hostname && seen.has(hostname.toLowerCase()))) continue;
-
-        const groupNameFromFile = (item.group_name ?? "").trim();
-        const group = groupNameFromFile ? groups.find((g) => g.name === groupNameFromFile) : undefined;
-        await addDevice({
-          device_name: name,
-          hostname,
-          ip_address: ip,
-          group_id: group ? group.group_id : null,
-          remark: (item.remark ?? "").trim(),
-        });
-        seen.add(ip);
-        if (hostname) seen.add(hostname.toLowerCase());
-        added.push(name);
-      }
-
-      if (items.length === 0) {
-        setImportMsg("文件中没有设备信息。");
-      } else if (added.length === 0) {
-        setImportMsg("没有新增设备：IP 或主机名已存在，或文件缺少 ip_address。");
-      } else {
-        setImportMsg(`导入完成：新增 ${added.length} 台（${added.join("、")}）。`);
-      }
-    } catch {
-      setImportMsg("导入失败：文件不是有效的设备信息 JSON。");
+      const result = await importAgent(selected);
+      setImportMsg(
+        result.imported_count > 0
+          ? `导入完成：新增 ${result.imported_count} 台，同步版本 ${result.server_version}。`
+          : "没有新增设备：该 IP 或主机名已存在。",
+      );
+    } catch (error) {
+      setImportMsg(error instanceof Error ? `导入失败：${error.message}` : "导入失败：无法读取设备信息。");
     } finally {
       setImporting(false);
-      if (fileRef.current) fileRef.current.value = "";
     }
   };
 
@@ -107,22 +72,12 @@ export function Devices() {
           设备列表 · 共 {filtered.length} 台
         </h2>
         <div className="flex items-center gap-2">
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".json,application/json"
-            className="hidden"
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              if (file) void handleImportFile(file);
-            }}
-          />
           <Button
             size="sm"
             variant="secondary"
             disabled={importing}
-            onClick={() => fileRef.current?.click()}
-            title="导入 Agent 安装器生成的设备 JSON"
+            onClick={() => void handleImport()}
+            title="选择 Agent 安装器生成的设备 JSON，由主进程校验后提交管理机"
           >
             <Upload className="h-4 w-4" /> {importing ? "导入中..." : "导入设备"}
           </Button>
@@ -178,19 +133,16 @@ export function Devices() {
                       <Button
                         size="icon"
                         variant="ghost"
-                        disabled={session.active || d.status !== "online"}
-                        onClick={async () => {
-                          const error = await openSession(d.device_id);
-                          if (error) window.alert(error);
-                        }}
+                        disabled={(bigscreenDeviceId != null && bigscreenDeviceId !== d.device_id) || d.status !== "online"}
+                        onClick={() => enterBigScreen(d.device_id)}
                         title={
-                          session.active && session.device_id === d.device_id
-                            ? "该设备正在单机监控中"
-                            : session.active
-                              ? "已有单机监控窗口打开"
+                          bigscreenDeviceId === d.device_id
+                            ? "该设备正在大屏查看中"
+                            : bigscreenDeviceId != null
+                              ? "已有大屏查看进行中"
                               : d.status !== "online"
                                 ? "设备离线"
-                                : "单机监控"
+                                : "大屏查看"
                         }
                       >
                         <MonitorPlay className="h-4 w-4" />

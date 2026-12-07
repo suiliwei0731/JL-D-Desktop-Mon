@@ -49,8 +49,7 @@ pub fn load(app: &AppHandle) -> Result<Option<VeyonAuthKey>, AppError> {
 pub fn clear(app: &AppHandle) -> Result<(), AppError> {
     let path = file_path(app)?;
     if path.is_file() {
-        fs::remove_file(&path)
-            .map_err(|e| AppError::Crypto(format!("删除密钥文件失败: {e}")))?;
+        fs::remove_file(&path).map_err(|e| AppError::Crypto(format!("删除密钥文件失败: {e}")))?;
     }
     Ok(())
 }
@@ -127,7 +126,9 @@ mod dpapi {
                 &mut out,
             );
             if ok == 0 {
-                return Err(AppError::Crypto("DPAPI 解密失败（密钥文件可能由其他用户加密）".into()));
+                return Err(AppError::Crypto(
+                    "DPAPI 解密失败（密钥文件可能由其他用户加密）".into(),
+                ));
             }
             Ok(take_output(out))
         }

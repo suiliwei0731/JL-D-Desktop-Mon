@@ -15,7 +15,9 @@ internal static class AgentSetup
 {
     private const string VeyonCli = @"C:\Program Files\Veyon\veyon-cli.exe";
     private const int WebApiPort = 11080;
+    private const int RfbPort = 11100;
     private const string FirewallRule = "JL-D Desktop Mon WebAPI";
+    private const string RfbFirewallRule = "JL-D Desktop Mon RFB";
     private const string LegacyFirewallRule = "LiveMon Veyon WebAPI";
 
     private static int Main(string[] args)
@@ -85,10 +87,12 @@ internal static class AgentSetup
             Run(VeyonCli, "service start", 60000, false);
             Log("      完成");
 
-            Log("[6/6] 放行防火墙 TCP " + WebApiPort + " ...");
+            Log("[6/6] 放行防火墙 TCP " + WebApiPort + "（WebAPI）与 " + RfbPort + "（RFB）...");
             Run("netsh", "advfirewall firewall delete rule name=\"" + LegacyFirewallRule + "\"", 60000, true);
             Run("netsh", "advfirewall firewall delete rule name=\"" + FirewallRule + "\"", 60000, true);
+            Run("netsh", "advfirewall firewall delete rule name=\"" + RfbFirewallRule + "\"", 60000, true);
             Run("netsh", "advfirewall firewall add rule name=\"" + FirewallRule + "\" dir=in action=allow protocol=TCP localport=" + WebApiPort, 60000, false);
+            Run("netsh", "advfirewall firewall add rule name=\"" + RfbFirewallRule + "\" dir=in action=allow protocol=TCP localport=" + RfbPort, 60000, false);
             Log("      完成");
 
             PrintIps();
@@ -128,7 +132,7 @@ internal static class AgentSetup
         Log("  4. veyon-cli config set Authentication/Method 1");
         Log("  5. veyon-cli authkeys import teacher/public \"" + publicKey + "\"");
         Log("  6. veyon-cli service register / stop / start");
-        Log("  7. netsh advfirewall 放行 TCP " + WebApiPort);
+        Log("  7. netsh advfirewall 放行 TCP " + WebApiPort + "（WebAPI）与 " + RfbPort + "（RFB）");
         Log("  8. 在桌面生成设备信息 JSON（JL-D-Device-" + Environment.MachineName + ".json）");
     }
 

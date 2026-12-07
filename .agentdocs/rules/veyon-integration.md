@@ -7,7 +7,8 @@
 以下为已验证、允许使用的 Veyon 能力（溯源 `docs.veyon.io`，Veyon 4.11.6）：
 
 - WebAPI HTTP：`/hoststate`（在线状态）、`/authentication`（连接/认证）、`/framebuffer`（桌面帧）、`/user`、`/session`、`/feature`
-- CLI：`service`、`config`、`authkeys`、`networkobjects`、`remoteaccess view/control`、`feature`、`webapi runserver`、`plugin`
+- RFB `11100`：单机大屏推流（Veyon security type 40 / KeyFile 认证，解码 ZRLE/Hextile/CopyRect/Raw，只看不控）
+- CLI：`service`、`config`、`authkeys`、`networkobjects`、`feature`、`webapi runserver`、`plugin`（`remoteaccess view/control` 原生窗口已不再使用，单机查看改用应用内大屏，见 ADR-003）
 
 **禁止**：
 - 假设 Veyon 存在未在官方文档出现的 HTTP API 或 SDK
@@ -43,24 +44,22 @@
 - host/IP 参数先校验格式（IPv4 正则或主机名白名单）
 - 捕获退出码 + stdout + stderr；非 0 退出映射为错误并提示
 - `veyon-cli` 路径探测顺序：PATH → 注册表卸载项 → 默认安装目录 `C:\Program Files\Veyon`
-- 远程查看（`remoteaccess view`）启动独立 Veyon 原生窗口进程，工作台只监听其退出，不嵌入、不代理画面
+- 不再调用 `remoteaccess view/control` 启动原生窗口；单机查看由应用内大屏 canvas 直接渲染 WebAPI 帧完成，不嵌入、不代理外部进程
 
-## 单机监控（原生窗口）
+## 大屏查看模式（应用内覆盖层 + VNC 推流，见 ADR-003）
 
-- 命令：`veyon-cli remoteaccess view <ip>`；窗口初始为**查看**模式，工具栏内可手动切换为**控制**，关闭即结束（每次重新打开都是查看）
-- 工作台不再提供「查看/控制」双模式并排按钮，也不嵌入画面；清晰度与流畅度由 Veyon 原生 VNC（RFB）传输保证
-- 传 `VEYON_AUTH_KEY_NAME=<keyname>` 环境变量，让 CLI 直接定位 AuthKeys 私钥，避免依赖密钥目录遍历权限
-- **前提**：当前 Windows 用户必须能读取 `%GLOBALAPPDATA%\keys\private\<keyname>\key`（默认仅管理员可读）。授权命令：`icacls "C:\ProgramData\Veyon\keys\private\teacher\key" /grant "<计算机名>\<用户名>:R"`；未授权时窗口会认证失败退出
-- 同一时间只允许一个窗口：Rust `SessionState(Mutex<Option<i64>>)` 托管会话，重复打开返回 `SESSION_ACTIVE`；子进程 watcher 退出后清空并广播 `veyon://session`
-- 每次打开写一条 `remote_view` 审计告警；窗口内切换控制无法感知，不另记
+已移除 `veyon-cli remoteaccess` 原生窗口；单机查看改为应用内大屏覆盖层（`src/components/bigscreen/BigScreen.tsx`），画面由 VNC/RFB 推流提供：
 
-### 原生窗口已知限制（Veyon 4.11.6，无配置项可改）
-
-- **工具栏自动隐藏**：窗口顶部工具栏是悬浮覆盖层，连接建立后几秒自动收起，鼠标移到窗口顶端才出现（`RemoteAccessWidgetToolBar` 的显隐动画在源码中硬编码）。无法做到「常驻且不遮挡画面」。
-- **查看模式不显示远端光标**：Veyon 4.6 起有意在 view only 模式移除远端光标，避免渲染残影；切到控制模式后才显示光标并接管键鼠。
-- **切换按钮语义**：按钮显示的是「将要切换到的模式」——查看模式下显示「远程控制」，控制模式下显示「仅查看」。
-- **本机回环**：本机查看只适合观察；本机控制会向本机会话回注输入，无实际意义，且原生窗口内无法禁用该按钮。
-- 以上行为若必须修改，只能维护 Veyon 分支并替换全部客户端，与「不修改 Veyon 核心源码」约束冲突，需单独决策。
+- 入口：总览 / 设备管理点「大屏查看」→ 全屏覆盖层；退出（按钮 / ESC）回到原页面。
+- 推流：进入时 `veyon_stream_start(deviceId)`，主进程连接被管端 `11100`，完成 security type 40 的 KeyFile 认证（RSA PKCS#1 v1.5 + SHA-512 签 128 字节挑战），请求 32bpp/depth24/小端像素格式，按 ZRLE → Hextile → CopyRect → Raw 解码；退出 `veyon_stream_stop`。期间 poller 暂停总览抓帧与全量状态扫描。
+- 帧传输：前端循环 `veyon_stream_poll`（8ms）拉二进制脏区，直接 `putImageData` 到离屏 canvas；可见 canvas 以设备原始分辨率做全部屏/单屏裁切与缩放绘制。
+- 渲染交互：「全部屏幕」contain 完整显示合并大图（不裁切）；「单屏」= 点击画面位置以该点为中心放大（默认 2x，可滚轮缩放 1–4x、拖拽平移），「全部屏幕」复位。
+- 指标：底部状态条显示推流模式、FPS、分辨率；FPS 按到达的脏区批次计数，静止画面服务端不推送会显示 0。
+- 截屏：`canvas.toBlob('image/png')` → `media_save_png` 写桌面，文件名 `{设备}_{yyyyMMdd_HHmmss}.png`。
+- 录屏：`canvas.captureStream()` + `MediaRecorder`（只接受 MP4，探测 `video/mp4;codecs=avc1.42E01E` → `avc1` → `video/mp4`，都不支持则报错提示升级 WebView2）→ `media_save_mp4` 写桌面，文件名 `{设备}_{yyyyMMdd_HHmmss}.mp4`。
+- **只看不控**：大屏模式不发送任何输入事件；如需控制须另行决策（会触碰「不修改 Veyon 核心」约束）。
+- 帧率上限：UltraVNC 服务端默认 `MaxCPU=100` 时 `MIN_UPDATE_INTERVAL=25ms`，理论约 40fps；实测持续画面变化约 25fps。60fps 在不修改被管端的前提下不可达。
+- 事实前提：`MultiMonitorSupport` 默认 true，推流返回全部显示器合并的虚拟桌面，无枚举显示器接口 → 单屏采用点击定位放大。
 
 ## 环境检测项
 
@@ -75,7 +74,7 @@
 3. **配置认证方式**：`veyon-cli config set Authentication/Method 1`（KeyFile；漏配会导致认证被拒）
 4. 客户端导入公钥：`authkeys delete teacher/public`（忽略失败）→ `authkeys import teacher/public <file>`，保证脚本可重复执行
 5. 重启服务：`veyon-cli service register` + `service stop` + `service start`
-6. 防火墙放行入站 TCP 11080（规则名 `LiveMon Veyon WebAPI`）
+6. 防火墙放行入站 TCP 11080（WebAPI）与 TCP 11100（单机大屏 RFB 推流）
 7. 管理端生成密钥对：`authkeys create teacher`，导出 `teacher/public`（分发到客户端）与 `teacher/private`（只留在管理端，填入「系统设置 → AuthKeys 私钥」，DPAPI 加密落盘）
 8. 管理端工作台「环境检测」确认 Service 与 WebAPI 状态
 

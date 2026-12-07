@@ -11,6 +11,23 @@ pub struct Device {
     pub status: String,
     pub last_seen: Option<String>,
     pub remark: String,
+    pub entity_version: i64,
+}
+
+impl From<livemon_protocol::DeviceRecord> for Device {
+    fn from(record: livemon_protocol::DeviceRecord) -> Self {
+        Self {
+            device_id: record.device_id,
+            device_name: record.device_name,
+            hostname: record.hostname,
+            ip_address: record.ip_address,
+            group_id: record.group_id,
+            status: "unknown".into(),
+            last_seen: None,
+            remark: record.remark,
+            entity_version: record.entity_version,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -27,6 +44,18 @@ pub struct Group {
     pub group_id: i64,
     pub name: String,
     pub remark: String,
+    pub entity_version: i64,
+}
+
+impl From<livemon_protocol::GroupRecord> for Group {
+    fn from(record: livemon_protocol::GroupRecord) -> Self {
+        Self {
+            group_id: record.group_id,
+            name: record.name,
+            remark: record.remark,
+            entity_version: record.entity_version,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -85,10 +114,21 @@ pub struct ApiResult<T: Serialize> {
 
 impl<T: Serialize> ApiResult<T> {
     pub fn ok(data: T) -> Self {
-        Self { ok: true, data: Some(data), error: None }
+        Self {
+            ok: true,
+            data: Some(data),
+            error: None,
+        }
     }
     pub fn err(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { ok: false, data: None, error: Some(ApiError { code: code.into(), message: message.into() }) }
+        Self {
+            ok: false,
+            data: None,
+            error: Some(ApiError {
+                code: code.into(),
+                message: message.into(),
+            }),
+        }
     }
 }
 
@@ -101,10 +141,4 @@ pub struct VeyonStatus {
     pub webapi_enabled: Option<bool>,
     pub webapi_port: Option<i64>,
     pub plugin_installed: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct TestConnectionResult {
-    pub ok: bool,
-    pub message: String,
 }

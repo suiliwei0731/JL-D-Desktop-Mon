@@ -19,6 +19,7 @@ export interface Device {
   status: DeviceStatus;
   last_seen: string | null;
   remark: string;
+  entity_version: number;
 }
 
 export interface DeviceInput {
@@ -33,6 +34,21 @@ export interface Group {
   group_id: number;
   name: string;
   remark: string;
+  entity_version: number;
+}
+
+export interface SyncStatus {
+  server_version: number;
+  last_sync_version: number;
+  last_sync_at: string | null;
+  last_error: string | null;
+  running: boolean;
+}
+
+export interface ImportResult {
+  imported_count: number;
+  skipped_count: number;
+  server_version: number;
 }
 
 export interface Alert {
@@ -52,6 +68,58 @@ export interface Settings {
   frame_width: number;
 }
 
+export interface AuthClientConfig {
+  server_id: string | null;
+  server_addr: string | null;
+}
+
+export interface ManagerInfo {
+  server_id: string;
+  protocol_version: number;
+  tcp_addr: string;
+  nonce: string;
+}
+
+export interface AuthSessionInfo {
+  username: string;
+  server_id: string;
+  server_addr: string;
+  console_id: string;
+}
+
+export interface LoginInput {
+  username: string;
+  password: string;
+}
+
+export interface ChangeInitialPasswordInput {
+  username: string;
+  old_password: string;
+  new_password: string;
+}
+
+export interface AuthLoginResult {
+  password_change_required: boolean;
+  session?: AuthSessionInfo;
+}
+
+export interface AdminAccount {
+  username: string;
+  enabled: boolean;
+  must_change_password: boolean;
+  online: boolean;
+}
+
+export interface InitialAdminAccount {
+  username: string;
+  password: string;
+}
+
+export interface AuthExpired {
+  code: string;
+  message: string;
+}
+
 export interface VeyonStatus {
   installed: boolean;
   install_path: string | null;
@@ -62,10 +130,17 @@ export interface VeyonStatus {
   plugin_installed: boolean | null;
 }
 
-/** 单机监控会话状态（同一时间仅允许一个 Veyon 原生窗口） */
-export interface SessionStatus {
-  active: boolean;
-  device_id: number | null;
+/** 单机大屏推流：设备原始（多屏合并）分辨率 */
+export interface StreamInfo {
+  width: number;
+  height: number;
+}
+
+export interface StreamStatus {
+  running: boolean;
+  error: string | null;
+  width: number;
+  height: number;
 }
 
 export interface ApiResult<T> {

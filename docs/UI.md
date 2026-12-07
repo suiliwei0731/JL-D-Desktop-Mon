@@ -68,12 +68,13 @@
 
 ## 部署形态
 
-被监控端 Agent 安装器已可用，控制机安装包待测试完成后封装：
+三个独立安装包均已生成到 `deploy/release/`，真实多机、云侧和实际安装验收仍按 Task 23 执行：
 
 | 安装包 | 安装对象 | 状态 |
 | --- | --- | --- |
-| 被监控端 Agent 安装包 | 局域网内每台 PC | 已生成 `deploy/release/JL-D-Desktop-Mon-Agent-Setup-0.1.0.exe`（Veyon 客户端 + 公钥 + WebAPI + 服务 + 防火墙 + 设备 JSON） |
-| 工作台安装包 | 机房控制机 | 待封装；当前以源码方式运行 |
+| 被监控端 Agent 安装包 | 局域网内每台被监控 PC | 已生成 `deploy/release/JL-D-Agent.exe`（Veyon 客户端 + 公钥 + WebAPI + 服务 + 防火墙 + 设备 JSON），安装器预演通过 |
+| 控制台安装包 | 机房控制机 | 已生成 `deploy/release/JL-D-Console.exe`（集中认证、设备同步与 Veyon 监控） |
+| 固定管理机安装包 | 唯一权威管理机 | 已生成 `deploy/release/JL-D-Manager.exe`（账号/会话、设备权威库、审计与 COS 归档），含 TCP 47650 / UDP 47651 防火墙安装钩子 |
 
 Agent 安装器执行的步骤：静默安装 Veyon 客户端 → 启用 WebAPI(11080) → KeyFile 认证 → 导入控制机公钥 → 注册并重启服务 → 防火墙放行 → 在桌面生成设备信息 JSON，拷贝到控制机后在「设备管理」→「导入设备」即可。详细说明见 [deploy/agent-installer/README.md](../deploy/agent-installer/README.md)。
 

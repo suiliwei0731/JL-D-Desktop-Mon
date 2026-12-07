@@ -9,13 +9,14 @@ const titles: Record<string, string> = {
   "/devices": "设备管理",
   "/groups": "分组管理",
   "/alerts": "异常告警",
+  "/accounts": "管理员账号",
   "/settings": "系统设置",
 };
 
 export function TopBar() {
   const {
     devices, groups, search, setSearch, filterGroupId, setFilterGroup,
-    reloadDevices, loading,
+    synchronize, loading,
   } = useWorkbenchStore();
   const location = useLocation();
   const title = titles[location.pathname] ?? "简流-Desktop Mon";
@@ -64,7 +65,10 @@ export function TopBar() {
 
         <button
           type="button"
-          onClick={() => reloadDevices()}
+          onClick={() => {
+            // 错误已写入全局 loadError，这里只阻止未处理 Promise  rejection。
+            void synchronize().catch(() => undefined);
+          }}
           disabled={loading}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-border text-text-secondary transition-colors hover:bg-bg-hover hover:text-text-primary disabled:opacity-50"
           title="刷新"

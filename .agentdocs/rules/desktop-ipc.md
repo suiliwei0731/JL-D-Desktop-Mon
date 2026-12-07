@@ -17,7 +17,7 @@
 
 ## IPC 命令规范
 
-- 命名：invoke 命令用 snake_case，如 `device_list`、`device_open_session`、`settings_set`；前端参数键名用 camelCase（Tauri 自动映射到 Rust snake_case 形参，如 `deviceId` → `device_id`）；事件通道用 `veyon://status`、`veyon://frame`、`veyon://session`
+- 命名：invoke 命令用 snake_case，如 `device_list`、`veyon_stream_start`、`settings_set`；前端参数键名用 camelCase（Tauri 自动映射到 Rust snake_case 形参，如 `deviceId` → `device_id`）；事件通道用 `veyon://status`、`veyon://frame`
 - 注册三处同步：`#[tauri::command]` 函数 + `invoke_handler!` 注册 + `src/types` 与 `src/services` 调用
 - 视图状态由前端上报：`veyon_set_view(deviceIds, statusInterval)` 决定抓帧范围与状态频率，新增页面若需实时画面必须调用
 - 入参用结构体，禁止大量裸参数；出参统一 `{ ok, data, error }`
@@ -26,9 +26,9 @@
 
 ## 高频数据走事件，不走 invoke
 
-- 画面帧：事件 `veyon://frame`，载荷 `{ deviceId, dataUrl }`
+- 总览画面帧：事件 `veyon://frame`，载荷 `{ deviceId, dataUrl, ts }`
 - 状态变更：事件 `veyon://status`，载荷 `{ deviceId, status, detail }`
-- 会话变更：事件 `veyon://session`，载荷 `{ active, device_id }`（单机监控窗口开/关）
+- 单机大屏推流帧：二进制走 `veyon_stream_poll` 的 `tauri::ipc::Response`（返回 `ArrayBuffer`），不用事件——事件载荷是 JSON，字节数组会被逐元素序列化，体积与耗时都不可接受。前端按 8ms 轮询，主进程只保留尚未取走的最新脏区。
 - 原因：设备较多时每帧 invoke 一次会打爆 IPC；事件可批量、可节流
 - 前端订阅事件后及时 `unlisten`，防止泄漏；组件卸载必取消订阅
 
@@ -36,7 +36,7 @@
 
 - 用 `std::process::Command`，参数数组形式，输入校验防注入
 - 短命令（detect/config/service status）：`output()` 等待结果，捕获 stdout/stderr/exit code，设合理超时（如 10s）
-- 长命令（`remoteaccess view` 打开窗口）：`spawn()` 后不阻塞主进程；工作台不托管窗口生命周期，但需起 watcher 线程 `child.wait()` 以清理单机监控会话并广播 `veyon://session`
+- 已无长驻 CLI 子进程：单机查看改为应用内推流，VNC/RFB 连接由主进程私有线程持有，不经 `veyon-cli`
 - 单机监控会话全局唯一：主进程 `SessionState` 拒绝第二个窗口，前端按钮按会话状态锁定
 - 子进程 stderr 可用于诊断，但敏感字段脱敏后再记日志
 - 应用退出时不强制 kill Veyon 远程窗口进程（避免用户正在操作）

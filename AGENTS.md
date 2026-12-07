@@ -7,7 +7,7 @@
 - 项目：Veyon 直播间设备集中监控工作台，在一台 Windows 管理工作站上集中预览与管理局域网内 10 台以上直播电脑的桌面画面与在线状态。
 - 技术栈：Tauri 2（桌面框架）/ React 18 + TypeScript（渲染层）/ Tailwind CSS + shadcn/ui（样式与组件）/ Rust（主进程）/ SQLite（本地存储）/ Veyon 4.11.6（底层监控引擎，通过 WebAPI + CLI 集成）。
 - 模块划分：`src/`（React UI 与前端状态）负责界面与交互；`src-tauri/src/`（Rust 主进程）负责 Veyon 适配、SQLite 持久化、IPC、凭证与定时调度。
-- 关键外部依赖：Veyon（WebAPI 抓桌面帧与在线状态、`veyon-cli` 做配置/服务检测/远程查看）用于设备监控与远程访问。
+- 关键外部依赖：Veyon（WebAPI 抓桌面帧与在线状态、`veyon-cli` 做配置/服务检测）用于设备监控。
 - 知识库入口：`.agentdocs/index.md`。
 - 规格与任务：`.trae/specs/veyon-live-monitor-workbench/`（spec.md / tasks.md）。
 - 工程审计：`docs/SKILLS_AUDIT.md`。

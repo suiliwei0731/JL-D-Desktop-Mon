@@ -13,28 +13,23 @@ interface Props {
 }
 
 function DeviceCardInner({ device, groupName }: Props) {
-  const session = useWorkbenchStore((s) => s.session);
-  const openSession = useWorkbenchStore((s) => s.openSession);
+  const bigscreenDeviceId = useWorkbenchStore((s) => s.bigscreenDeviceId);
+  const enterBigScreen = useWorkbenchStore((s) => s.enterBigScreen);
   // 只订阅本卡片的帧；非当前页的帧不会写入 store
   const frameUrl = useWorkbenchStore((s) => s.frames[device.device_id]);
 
   const hasFrame = !!frameUrl && device.status === "online";
-  const activeHere = session.active && session.device_id === device.device_id;
-  const otherActive = session.active && !activeHere;
   const online = device.status === "online";
+  const activeHere = bigscreenDeviceId === device.device_id;
+  const otherActive = bigscreenDeviceId != null && !activeHere;
   const disabled = activeHere || otherActive || !online;
   const hint = activeHere
-    ? "该设备正在单机监控中"
+    ? "该设备正在大屏查看中"
     : otherActive
-      ? "已有单机监控窗口打开，请先关闭"
+      ? "已有大屏查看进行中，请先退出"
       : !online
-        ? "设备离线，无法打开单机监控"
-        : "打开 Veyon 单机监控（窗口内可切换查看/控制）";
-
-  const handleOpen = async () => {
-    const error = await openSession(device.device_id);
-    if (error) window.alert(error);
-  };
+        ? "设备离线，无法查看"
+        : "大屏查看该设备全部屏幕";
 
   return (
     <div className="group relative overflow-hidden rounded-[var(--radius-card)] border border-border bg-bg-sub transition-colors hover:border-accent/40">
@@ -72,11 +67,11 @@ function DeviceCardInner({ device, groupName }: Props) {
           size="sm"
           variant="secondary"
           className="w-full"
-          onClick={handleOpen}
+          onClick={() => enterBigScreen(device.device_id)}
           disabled={disabled}
           title={hint}
         >
-          <MonitorPlay className="h-3.5 w-3.5" /> {activeHere ? "监控中" : "单机监控"}
+          <MonitorPlay className="h-3.5 w-3.5" /> {activeHere ? "查看中" : "大屏查看"}
         </Button>
       </div>
     </div>

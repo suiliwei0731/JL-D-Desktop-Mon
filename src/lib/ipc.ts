@@ -9,7 +9,7 @@ export function isTauri(): boolean {
 /**
  * 调用 Tauri command。Rust 侧命令已统一返回 `{ ok, data, error }`，
  * 这里直接透传，不再二次包装；仅在 IPC 层异常时构造错误结果。
- * 非 Tauri 环境返回 NOT_TAURI，由调用方决定是否回退 mock。
+ * 非 Tauri 环境返回 NOT_TAURI，由调用方显式展示错误。
  */
 export async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<ApiResult<T>> {
   if (!isTauri()) {

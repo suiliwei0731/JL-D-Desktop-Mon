@@ -194,6 +194,7 @@
 
 ## Task 10: 单机远程查看/控制入口
 - **Status**: `completed`
+- **Superseded By**: Task 17（原生远程窗口已移除，改用应用内大屏查看，见 ADR-003）
 - **Priority**: high
 - **Depends On**: Task 9
 - **Completion Evidence**:
@@ -268,6 +269,7 @@
 
 ## Task 15: 原生单机监控（单会话）+ 总览画质与帧率提升
 - **Status**: `completed`
+- **Superseded By**: Task 17（原生远程窗口已移除，改用应用内大屏查看，见 ADR-003）
 - **Priority**: high
 - **Depends On**: Task 9, Task 14
 - **Completion Evidence**:
@@ -297,5 +299,122 @@
 - **Description**:
   - 把总览压力从「总台数」解耦为「当前页 30 台」，使 100 台以上与后续 1 秒刷新可行，同时保留全量状态告警能力。
 - **Known Limitation**: 30 台以上分页交互未在 100 台真实环境压测；状态扫描耗时随总台数线性增长（100 台约 12.5s）。
+
+## Task 17: 大屏查看模式（替换原生远程窗口）
+- **Status**: `completed`
+- **Priority**: high
+- **Depends On**: Task 16
+- **Completion Evidence**:
+  - 移除原生窗口链路：删除 `veyon/session.rs`、`cli::spawn_view`、`SessionState`、`veyon://session` 事件、`device_open_session`/`device_session_status` 命令及前端 session 状态；全仓源码 grep 确认 `remoteaccess`/`spawn_view`/`SessionState`/`veyon://session`/`openSession` 无残留
+  - 后端 `poller` 新增 focus 模式：`veyon_set_focus(deviceId, intervalMs, width?)` / `veyon_clear_focus()`；focus 存在时暂停总览抓帧、只高频抓目标设备（默认 500ms，width 不传 = 原始多屏合并分辨率）
+  - 新增 `media_save_png` / `media_save_mp4`：二进制（前端 `Uint8Array` → Rust `Vec<u8>`，不经 base64）写桌面，文件名 `{设备}_{yyyyMMdd_HHmmss}.{ext}`，重名加序号，返回绝对路径
+  - 新增 `BigScreen.tsx` 覆盖层：canvas 渲染帧、全部屏 contain 不裁切、单屏点击定位放大（默认 2x，滚轮 1–4x、拖拽平移）、常驻工具栏（全部屏幕 / 单屏 / 截屏 / 录屏 / 退出）
+  - 截屏：`canvas.toBlob('image/png')` → 桌面 PNG；录屏：`canvas.captureStream()` + `MediaRecorder`（只接受 MP4，探测 `avc1.42E01E` → `avc1` → `video/mp4`，都不支持则报错）→ 桌面 MP4
+  - `cargo clippy --all-targets -- -D warnings` 零警告；`npx tsc --noEmit` + `npm run build` 通过
+  - 实机（192.168.53.61，双屏工位）：全部屏 contain 完整显示；单屏 2x 放大与「全部屏幕」复位正常；截屏桌面生成有效 PNG（魔数 `89 50 4E 47`，720KB）；录屏桌面生成有效 MP4（含 `ftyp` box，67KB，录制 4s）；ESC / 退出按钮回到总览，抓帧恢复
+  - 体验优化（2026-12-06 二次迭代）：focus 抓帧 500→100ms（实测 9.6 FPS、延迟 41ms）；canvas 改原始分辨率渲染（3840×1080），放大不模糊、截图/录屏全分辨率（PNG 3840×1080 / 2.3MB，MP4 331KB）；新增底部状态条实时显示 FPS / 延迟 / 分辨率（帧事件加 `ts` 时间戳）；focus 期间暂停全量状态通道，资源全给单机，退出恢复
+- **Description**:
+  - 用应用内大屏覆盖层替换 Veyon 原生远程窗口，解决工具栏自动收起、多屏显示不全、无截屏录屏等问题；只看不控。
+- **Acceptance Criteria Addressed**: 取代 FR-5 / FR-14 / AC-9 的原生窗口方案
+- **Notes**: 详见 ADR-003 与 `.agentdocs/workflow/261206-bigscreen-view-mode.md`。其中 focus 抓帧方案已于 Task 18 被 VNC/RFB 推流取代。
+
+## Task 18: 单机大屏改 VNC/RFB 推流
+- **Status**: `completed`
+- **Priority**: high
+- **Depends On**: Task 17
+- **Completion Evidence**:
+  - 单机模式不再使用快照/抓帧：移除 `Focus`、`FrameCache`、`veyon_set_focus`/`veyon_clear_focus`/`veyon_fetch_frame` 及 poller focus 分支，新增 `PollControl::set_paused` 在推流期间暂停总览抓帧与全量状态扫描
+  - 新增 `veyon/rfb.rs`：RFB 3.8 握手、VariantArray 编解码、KeyFile 认证（RSA PKCS#1 v1.5 + SHA-512 签 128 字节挑战）、32bpp/depth24/小端像素格式、ZRLE/Hextile/CopyRect/Raw 解码、NewFBSize/LastRect/名称为 `FeatureMessage` 的 41 类型消息跳过
+  - 新增 `veyon/stream.rs` 与命令 `veyon_stream_start`/`veyon_stream_stop`/`veyon_stream_poll`/`veyon_stream_status`；`poll` 返回二进制脏区 `[seq,x,y,w,h,fbW,fbH,RGBA]`
+  - 前端 `BigScreen.tsx` 改为离屏 canvas 接收脏区 + 可见 canvas 裁切/缩放绘制，底部显示推流模式/FPS/分辨率；失败全屏提示并可重试
+  - `cargo clippy --all-targets -- -D warnings` 零警告；`npm run build` 通过
+  - 本机 Veyon 服务（127.0.0.1:11100，1920×1200）实测：握手约 1.0s、首帧 0.3–0.4s；持续画面变化 6s 收到 154 帧（25.6fps）；服务端 25ms 节流决定理论上限约 40fps
+- **Description**:
+  - 单机大屏从 WebAPI JPEG 快照切换为 VNC/RFB 推流，提高帧率与观感；只看不控，不修改 Veyon 源码、不在被管机新增软件。
+- **Acceptance Criteria Addressed**: 取代 Task 17 的 focus 抓帧方案
+- **Notes**: 详见 ADR-003 与 `.agentdocs/workflow/done/261206-single-device-vnc-stream.md`。
+
+## Task 19: 清理测试期与升级残留
+- **Status**: `completed`
+- **Priority**: medium
+- **Depends On**: Task 18
+- **Completion Evidence**:
+  - 删除 `src/lib/mock.ts`、全部 mock 回退、非 Tauri 本地增删改与 `nextId`，监控数据只来自真实 IPC/SQLite/Veyon。
+  - 删除 `device_test_connection`、`testConnection`、`TestConnectionResult` 占位链路；有效 `webapi_tests.rs` 保留。
+  - 设备/分组/设置读取和写入失败均显式呈现，不再用演示数据掩盖错误。
+  - `npm run build`、`cargo check` 通过。
+- **Description**:
+  - 删除 mock 数据回退、非 Tauri 本地模拟、未实现连接测试命令和无用类型；真实 IPC 失败必须显式报错。
+  - 保留有效 WebAPI 协议测试，不重写已验证的 RFB 推流链路。
+- **Acceptance Criteria Addressed**: 代码质量、真实功能与交付一致性。
+- **Notes**: 详见 `.agentdocs/workflow/261207-cleanup-and-lan-auth.md`。
+
+## Task 20: 独立管理机认证与单账号单端会话
+- **Status**: `completed`
+- **Priority**: high
+- **Depends On**: Task 19
+- **Completion Evidence**:
+  - 新增共享 `livemon-protocol`、独立 `manager/` 桌面程序及控制台 Rust 认证客户端；UDP 发现绑定固定 `server_id`，TCP 承载登录、首次改密、心跳和账号管理。
+  - 管理机集中保存 Argon2id 密码哈希与 SHA-256 会话令牌哈希；控制台令牌仅存 Rust 内存，同账号后登录替换旧会话。
+  - 控制台设备、分组、设置、告警、Veyon、RFB 与媒体命令均有 IPC 会话门禁；退出、被踢或失联后停止同步、轮询和推流。
+  - 管理机 17 项 Rust 测试、Clippy 与前端构建通过；控制台 19 项 Rust 测试、Clippy、类型检查、前端构建及本阶段改动文件 ESLint 通过。
+  - 真实多电脑、多管理机冲突和息屏/休眠验收留待 Task 23，不以本地测试冒充实机验证。
+- **Description**:
+  - 新建独立后台管理机 exe 与共享协议 crate；管理机由人员打开并持续运行，不作为 Windows 服务。
+  - 控制台 UDP 自动发现固定管理机并缓存 `server_id`；集中维护 admin01–admin10、随机初始密码和首次强制改密。
+  - 控制台登录后才能使用监控 IPC；5 秒心跳续期，同账号后登录替换旧会话，旧端停止监控并返回登录页。
+  - 管理员可重置或停用其他账号；退出、重置、停用均撤销会话。
+- **Acceptance Criteria Addressed**: AC-13；未授权安装控制台不能直接使用，同账号仅一个在线端。
+- **Notes**: 安全边界与验证标准见 ADR-004；旧“控制台内启用服务”草稿需拆分，不建设集中监控网关。
+
+## Task 21: 管理机权威设备同步与操作审计
+- **Status**: `completed`
+- **Priority**: high
+- **Depends On**: Task 20
+- **Completion Evidence**:
+  - 管理机在 IMMEDIATE 事务中完成会话校验、设备/分组写入、连续 `server_version`、完整审计和归档 outbox 入队；操作 ID 幂等，实体版本冲突返回 `VERSION_CONFLICT`。
+  - 控制台以快照 SHA-256、连续增量和单事务版本推进恢复缓存，登录追赶后每 10 秒轮询；无更新不写缓存、不生成管理机版本。
+  - 管理机分组名增加不区分大小写唯一索引，新增/改名冲突返回 `GROUP_NAME_CONFLICT`；既有分组不会被自动删除或合并，与控制台唯一约束一致。
+  - 管理机同步、幂等、冲突、快照和 Agent 导入集成测试通过；控制台缓存、Agent JSON 与断线重试测试通过。真实多控制台同步留待 Task 23。
+- **Description**:
+  - 管理机统一分配设备/分组 ID，在当前数据、日志和版本的事务中处理 Agent JSON 导入及所有配置写入。
+  - 每次成功操作生成一个 `server_version` 和完整审计；操作 ID 幂等，实体版本防止并发覆盖。
+  - 控制台使用快照+增量恢复，每 10 秒 `since_version` 轮询；无更新不生成版本或文件。
+- **Acceptance Criteria Addressed**: AC-14。
+- **Notes**: 见 ADR-005 与 `workflow/261207-manager-sync-cos.md`；不做控制台点对点同步和离线编辑。
+
+## Task 22: COS 手动配置、归档与预复制桶切换
+- **Status**: `completed`
+- **Priority**: high
+- **Depends On**: Task 21
+- **Completion Evidence**:
+  - 管理机实现腾讯云 COS XML API HMAC-SHA1 签名、HTTPS 传输、连接读写删测试、参数校验与独立管理界面；SecretId/SecretKey 均使用 Windows DPAPI 加密且不回显，开发期旧 SecretId 配置可迁移。
+  - 每 1000 次业务操作在权威事务内同时入队 JSONL 日志段和逻辑快照；outbox 持久化、顺序退避重试和重启续传不阻断局域网认证、同步或业务写入。
+  - 快照 PUT 后必须 GET 读回并校验内容及 SHA-256，成功后才更新 manifest；支持手动快照、重试、远端快照列表和当前引用删除保护。
+  - 预复制换桶会暂停 worker、记录基准、校验目标 manifest/schema/快照/版本并恢复 outbox；空桶需明确初始化。普通保存不能绕过向导修改 bucket/region/endpoint/对象前缀，不实现跨桶复制或旧桶自动删除。
+  - 独立复验：管理机 29 项 Rust 测试全部通过，Clippy `-D warnings` 与前端 TypeScript/Vite 构建通过。云交互均使用本地 mock 和伪凭证，真实腾讯云权限及端到端归档留待 Task 23。
+- **Description**:
+  - 管理机提供 SecretId/SecretKey、bucket/region/endpoint/object_prefix 配置，DPAPI 加密、连接测试和状态展示。
+  - 每 1000 操作或手动生成逻辑快照；日志每 1000 条切 JSONL；outbox 持久化重试，公网故障不阻断局域网业务。
+  - 用户预复制新桶后，校验 manifest/schema/SHA-256/版本再切换；空桶需明确初始化，不自动复制或删除旧桶。
+- **Acceptance Criteria Addressed**: AC-15。
+- **Notes**: 仅腾讯云 COS，不做跨云适配；旧快照清理保护 manifest 当前引用。
+
+## Task 23: 三程序打包与端到端验收
+- **Status**: `in_progress`
+- **Priority**: high
+- **Depends On**: Task 22
+- **Progress**:
+  - 三个本地安装包均已生成并核验：Agent `JL-D-Agent.exe`（17,006,592 字节，SHA-256 `D483B06E3AD46C225A7813AAEB9BD223AA2B4F439EA48441B25A5AE9F2446465`，预演退出码 0）；控制台 `JL-D-Console.exe`（3,224,184 字节，SHA-256 `4C36B35B786C9CD64457AAF1C276B59544F547604ACAA8D7373CDCC69DF8DB9E`）；管理机 `JL-D-Manager.exe`（3,528,168 字节，SHA-256 `5107BDF4BC41881B92D3C152AEA8B0C7DBD87E612586F8445249530800EA0062`）。三个安装包的图标资源已统一为 JL-D 自定义图标。控制台与管理机版本资源均为 0.1.0，控制台交付副本与构建产物哈希一致；三个安装包当前均为 Authenticode `NotSigned`。
+  - 管理机 NSIS 使用 `perMachine` 和安装/卸载防火墙钩子，TCP 47650 与 UDP 47651 规则已随安装包编译；实际提权安装、规则生效和卸载清理尚未现场执行。
+  - 共享协议 1 项、控制台 19 项、管理机 29 项测试及相关 Clippy/前端构建通过；控制台完整 ESLint 已清零（BigScreen 历史问题已修复）。
+  - 真实多机、真实 COS、断公网恢复、预复制换桶、电源状态、多管理机冲突和旧会话资源清理验收尚未执行，Task 23 因此保持 `in_progress`。
+- **Blocked By**: 现场固定管理机、至少两台控制台、真实被控设备和由用户在管理机 UI 输入的 COS 凭证；真实换桶还需用户预复制目标桶。
+- **Description**:
+  - 分别打包 Agent、控制台和后台管理机 exe，固定各自标识、升级路径和防火墙规则。
+  - 验证 Agent JSON → 控制台导入 → 管理机版本/审计 → 多控制台同步 → COS 归档完整链路。
+  - 验证管理机息屏、休眠/注销、地址变化、多管理机冲突、断公网、换桶及旧端被踢后的资源清理。
+- **Acceptance Criteria Addressed**: AC-13、AC-14、AC-15 及既有真实监控标准。
+- **Notes**: 最终须保留三个安装包、真实设备与多控制台验证证据。
 
 

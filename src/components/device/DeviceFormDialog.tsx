@@ -11,7 +11,7 @@ interface Props {
   onOpenChange: (v: boolean) => void;
   groups: Group[];
   initial?: Device | null;
-  onSubmit: (input: DeviceInput) => void;
+  onSubmit: (input: DeviceInput) => Promise<void>;
 }
 
 const empty: DeviceInput = { device_name: "", hostname: "", ip_address: "", group_id: null, remark: "" };
@@ -29,6 +29,9 @@ export function DeviceFormDialog({ open, onOpenChange, groups, initial, onSubmit
         }
       : empty,
   );
+
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const valid = form.device_name.trim().length > 0 && form.ip_address.trim().length > 0;
   const set = (k: keyof DeviceInput, v: string | number | null) =>
@@ -100,18 +103,25 @@ export function DeviceFormDialog({ open, onOpenChange, groups, initial, onSubmit
             />
           </div>
         </div>
+        {error && <div role="alert" className="mt-3 text-xs text-status-error">{error}</div>}
         <DialogFooter>
-          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+          <Button variant="ghost" disabled={saving} onClick={() => onOpenChange(false)}>
             取消
           </Button>
           <Button
-            disabled={!valid}
+            disabled={!valid || saving}
             onClick={() => {
-              onSubmit(form);
-              onOpenChange(false);
+              setSaving(true);
+              setError(null);
+              void onSubmit(form)
+                .then(() => onOpenChange(false))
+                .catch((reason: unknown) => {
+                  setError(reason instanceof Error ? reason.message : "保存设备失败");
+                })
+                .finally(() => setSaving(false));
             }}
           >
-            保存
+            {saving ? "保存中…" : "保存"}
           </Button>
         </DialogFooter>
       </DialogContent>

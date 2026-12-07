@@ -1,9 +1,10 @@
-// Veyon 适配层：环境检测、CLI、WebAPI、凭证、轮询
+// Veyon 适配层：环境检测、CLI、WebAPI、凭证、轮询、单机推流
 pub mod cli;
 pub mod detect;
 pub mod poller;
+pub mod rfb;
 pub mod secret;
-pub mod session;
+pub mod stream;
 pub mod webapi;
 
 #[cfg(test)]

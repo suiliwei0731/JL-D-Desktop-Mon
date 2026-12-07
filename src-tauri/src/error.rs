@@ -12,6 +12,10 @@ pub enum AppError {
     Veyon(String),
     #[error("凭证错误: {0}")]
     Crypto(String),
+    #[error("文件错误: {0}")]
+    Io(String),
+    #[error("{message}")]
+    Auth { code: String, message: String },
 }
 
 impl From<rusqlite::Error> for AppError {
@@ -21,13 +25,22 @@ impl From<rusqlite::Error> for AppError {
 }
 
 impl AppError {
-    pub fn code(&self) -> &'static str {
+    pub fn auth(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Auth {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+
+    pub fn code(&self) -> &str {
         match self {
             AppError::Db(_) => "DB_ERROR",
             AppError::NotFound(_) => "NOT_FOUND",
             AppError::Invalid(_) => "INVALID_ARG",
             AppError::Veyon(_) => "VEYON_ERROR",
             AppError::Crypto(_) => "CRYPTO_ERROR",
+            AppError::Io(_) => "IO_ERROR",
+            AppError::Auth { code, .. } => code,
         }
     }
 
